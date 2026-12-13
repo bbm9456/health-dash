@@ -1,0 +1,70 @@
+export type EventType =
+  | 'visit' | 'lab_draw' | 'imaging' | 'dexa' | 'procedure' | 'diagnosis'
+  | 'vaccination' | 'hospitalization' | 'genetic_test' | 'other'
+export type InterventionKind = 'supplement' | 'medication' | 'exercise' | 'diet' | 'sleep' | 'other'
+
+export interface Household { id: string; name: string }
+export interface Person {
+  id: string; household_id: string; display_name: string
+  birth_date: string | null; sex: string | null; notes: string | null
+}
+export interface Facility { id: string; household_id: string; name: string; kind: string | null; address: string | null }
+export interface Practitioner {
+  id: string; household_id: string; name: string; specialty: string | null; facility_id: string | null
+}
+export interface Biomarker {
+  id: string; slug: string; name: string; short_name: string | null; category: string
+  canonical_unit: string | null; loinc_codes: string[]; sort_order: number; household_id: string | null
+}
+export interface Alias { id: string; biomarker_id: string; alias: string; lab_provider: string | null; household_id: string | null }
+export interface Conversion { biomarker_id: string; from_unit: string; factor: number; offset: number }
+export interface HealthEvent {
+  id: string; person_id: string; event_type: EventType; occurred_on: string; ended_on: string | null
+  title: string; practitioner_id: string | null; facility_id: string | null
+  summary: string | null; findings: string | null; impression: string | null
+  details: Record<string, unknown>; document_id: string | null
+}
+export interface Measurement {
+  id: string; person_id: string; event_id: string | null; biomarker_id: string | null
+  measured_on: string; raw_name: string; lab_provider: string | null
+  value: number | null; value_text: string | null; unit: string | null; value_canonical: number | null
+  ref_low: number | null; ref_high: number | null; ref_text: string | null; flag: string | null
+  document_id: string | null
+}
+export interface Target {
+  id: string; person_id: string; biomarker_id: string
+  target_low: number | null; target_high: number | null; effective_from: string; note: string | null
+}
+export interface Note {
+  id: string; person_id: string; measurement_id: string | null; biomarker_id: string | null
+  event_id: string | null; noted_on: string; body: string; created_at: string
+}
+export interface Intervention {
+  id: string; person_id: string; kind: InterventionKind; name: string; dose: string | null
+  frequency: string | null; details: string | null; started_on: string; stopped_on: string | null
+  reason: string | null; practitioner_id: string | null
+}
+export interface Variant {
+  id: string; person_id: string; rsid: string | null; gene: string | null; genotype: string | null
+  interpretation: string | null; significance: string | null; source: string | null
+}
+export interface DocumentRow {
+  id: string; person_id: string; storage_path: string; filename: string; mime_type: string | null
+  status: string; created_at: string
+}
+
+export const EVENT_LABELS: Record<EventType, string> = {
+  visit: 'Doctor visit', lab_draw: 'Lab draw', imaging: 'Imaging', dexa: 'DEXA scan',
+  procedure: 'Procedure', diagnosis: 'Diagnosis', vaccination: 'Vaccination',
+  hospitalization: 'Hospitalization', genetic_test: 'Genetic test', other: 'Other',
+}
+export const KIND_LABELS: Record<InterventionKind, string> = {
+  supplement: 'Supplement', medication: 'Medication', exercise: 'Exercise routine',
+  diet: 'Diet', sleep: 'Sleep', other: 'Other',
+}
+export const CATEGORY_LABELS: Record<string, string> = {
+  lipids: 'Lipids', metabolic: 'Metabolic', kidney: 'Kidney', liver: 'Liver',
+  electrolytes: 'Electrolytes & minerals', cbc: 'Blood count', iron: 'Iron',
+  inflammation: 'Inflammation', thyroid: 'Thyroid', hormones: 'Hormones', vitamins: 'Vitamins & nutrients',
+  body_composition: 'Body composition (DEXA)', vitals: 'Vitals & fitness', custom: 'Custom',
+}

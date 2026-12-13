@@ -1,0 +1,390 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import * as XLSX from 'xlsx'
+import { supabase } from '../lib/supabase'
+import { fmtDate, today, useApp } from '../lib/app'
+import { normName, parseNumber, parseRange, toCanonical, toISODate } from '../lib/match'
+import { CATEGORY_LABELS, EVENT_LABELS, type EventType, type Measurement } from '../lib/types'
+
+interface Row {
+  include: boolean; date: string; name: string; value: number | null; valueText: string | null; unit: string
+  refLow: number | null; refHigh: number | null; refText: string | null; flag: string | null; loinc: string | null
+  biomarkerId: string // '' = unmatched, '__new' = create custom marker
+  auto: boolean; dupe: boolean
+}
+interface Draft {
+  source: string; documentId: string | null; eventType: EventType; date: string; title: string; lab: string
+  practitioner: string; facility: string; summary: string; findings: string; impression: string
+  modality: string; bodyPart: string; rows: Row[]
+  variants: { gene: string | null; rsid: string | null; genotype: string | null; significance: string | null; interpretation: string | null }[]
+}
+type Grid = unknown[][]
+
+const DOC_TO_EVENT: Record<string, EventType> = {
+  lab_report: 'lab_draw', dexa: 'dexa', imaging_report: 'imaging', visit_note: 'visit', genetic_report: 'genetic_test', other: 'other',
+}
+const guess = (headers: string[], re: RegExp) => headers.findIndex((h) => re.test(h))
+
+export function ImportPage() {
+  const { person, household, matcher, biomarkers, conversions, practitioners, facilities, reload } = useApp()
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const [done, setDone] = useState('')
+  const [existing, setExisting] = useState<Measurement[]>([])
+  // spreadsheet mapping state
+  const [book, setBook] = useState<{ name: string; sheets: Record<string, Grid> } | null>(null)
+  const [sheet, setSheet] = useState('')
+  const [layout, setLayout] = useState<'long' | 'wide'>('long')
+  const [map, setMap] = useState<Record<string, number>>({})
+  const [sheetLab, setSheetLab] = useState('')
+
+  useEffect(() => {
+    if (!person) return
+    void supabase.from('measurements').select('*').eq('person_id', person.id).then(({ data }) => setExisting((data ?? []) as Measurement[]))
+  }, [person, done])
+
+  const dupeKey = (date: string, name: string, value: number | null) => `${date}|${normName(name)}|${value}`
+  const existingKeys = useMemo(() => new Set(existing.map((m) => dupeKey(m.measured_on, m.raw_name, m.value))), [existing])
+
+  const mkRow = (r: Partial<Row> & { name: string; date: string }, lab: string): Row => {
+    const b = matcher.match(r.name, lab || null, r.loinc ?? null)
+    const dupe = existingKeys.has(dupeKey(r.date, r.name, r.value ?? null))
+    return {
+      include: !dupe, value: null, valueText: null, unit: '', refLow: null, refHigh: null, refText: null, flag: null, loinc: null,
+      ...r, biomarkerId: b?.id ?? '', auto: !!b, dupe,
+    }
+  }
+
+  // ---------- file intake ----------
+  const onFile = async (file: File) => {
+    setErr(''); setDone(''); setDraft(null); setBook(null)
+    if (!person) return
+    const isSheet = /\.(xlsx|xls|csv|tsv)$/i.test(file.name)
+    if (isSheet) {
+      const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true })
+      const sheets: Record<string, Grid> = {}
+      for (const n of wb.SheetNames) sheets[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }) as Grid
+      const first = wb.SheetNames.find((n) => sheets[n].length > 1) ?? wb.SheetNames[0]
+      setBook({ name: file.name, sheets }); pickSheet(first, sheets[first])
+      return
+    }
+    if (!/\.(pdf|png|jpe?g|webp)$/i.test(file.name)) return setErr('Use a PDF, an image, or a spreadsheet (xlsx, xls, csv).')
+    try {
+      setBusy('Uploading…')
+      const path = `${person.id}/${crypto.randomUUID()}-${file.name.replace(/[^\w.-]+/g, '_')}`
+      const up = await supabase.storage.from('documents').upload(path, file, { contentType: file.type || 'application/pdf' })
+      if (up.error) throw up.error
+      const { data: doc, error } = await supabase.from('documents').insert({
+        person_id: person.id, storage_path: path, filename: file.name, mime_type: file.type || 'application/pdf', size_bytes: file.size,
+      }).select('id').single()
+      if (error) throw error
+      setBusy('Reading the document. This can take a minute…')
+      const { data, error: fnErr } = await supabase.functions.invoke('extract-document', { body: { document_id: doc.id } })
+      if (fnErr) {
+        let msg = fnErr.message
+        try { msg = (await (fnErr as { context?: Response }).context?.json())?.error ?? msg } catch { /* keep default */ }
+        // Keep the upload: let the user enter details by hand against the stored file.
+        setErr(`${msg} The file is saved. You can fill in the details below by hand.`)
+        setDraft(blankDraft(file.name, doc.id))
+        return
+      }
+      const x = data.extracted
+      const lab = x.lab_provider ?? ''
+      const date = toISODate(x.date) ?? today()
+      setDraft({
+        source: file.name, documentId: doc.id, eventType: DOC_TO_EVENT[x.document_type] ?? 'other', date, title: x.title ?? file.name, lab,
+        practitioner: x.practitioner ?? '', facility: x.facility ?? '', summary: x.summary ?? '', findings: x.findings ?? '', impression: x.impression ?? '',
+        modality: x.imaging_modality ?? '', bodyPart: x.body_part ?? '', variants: x.variants ?? [],
+        rows: (x.results ?? []).map((r: Record<string, never>) => mkRow({
+          name: r.name, date: toISODate(r.date) ?? date, value: r.value, valueText: r.value_text, unit: r.unit ?? '',
+          refLow: r.ref_low, refHigh: r.ref_high, refText: r.ref_text, flag: r.flag, loinc: r.loinc,
+        }, lab)),
+      })
+    } catch (e) { setErr((e as Error).message) } finally { setBusy('') }
+  }
+  const blankDraft = (source: string, documentId: string | null): Draft => ({
+    source, documentId, eventType: 'lab_draw', date: today(), title: '', lab: '', practitioner: '', facility: '',
+    summary: '', findings: '', impression: '', modality: '', bodyPart: '', rows: [], variants: [],
+  })
+
+  // ---------- spreadsheet mapping ----------
+  const grid = book ? book.sheets[sheet] ?? [] : []
+  const headerIdx = useMemo(() => grid.findIndex((r) => r.filter((c) => c != null && c !== '').length >= 2), [grid])
+  const headers = useMemo(() => (grid[headerIdx] ?? []).map((h) => (h instanceof Date ? toISODate(h)! : String(h ?? ''))), [grid, headerIdx])
+  const dateCols = useMemo(() => (grid[headerIdx] ?? []).map((h, i) => (toISODate(h) ? i : -1)).filter((i) => i >= 0), [grid, headerIdx])
+
+  function pickSheet(name: string, g: Grid) {
+    setSheet(name)
+    const hi = g.findIndex((r) => r.filter((c) => c != null && c !== '').length >= 2)
+    const raw = g[hi] ?? []
+    const hs = raw.map((h) => String(h ?? ''))
+    const wide = raw.filter((h) => toISODate(h)).length >= 2
+    setLayout(wide ? 'wide' : 'long')
+    setMap({
+      date: guess(hs, /date|collected|drawn|when/i),
+      name: Math.max(0, guess(hs, /test|marker|analyte|name|biomarker|component|measure|metric/i)),
+      value: guess(hs, /value|result|level/i),
+      unit: guess(hs, /unit/i),
+      range: guess(hs, /range|reference|ref\b|normal/i),
+      low: guess(hs, /\b(low|min)/i),
+      high: guess(hs, /\b(high|max)/i),
+      lab: guess(hs, /lab|provider|source/i),
+    })
+  }
+  const cell = (r: unknown[], i: number | undefined) => (i == null || i < 0 ? null : r[i])
+
+  const buildFromSheet = () => {
+    if (!book) return
+    const body = grid.slice(headerIdx + 1).filter((r) => r.some((c) => c != null && c !== ''))
+    const rows: Row[] = []
+    for (const r of body) {
+      const name = String(cell(r, map.name) ?? '').trim()
+      if (!name) continue
+      const rng = map.range >= 0 ? parseRange(cell(r, map.range)) : { low: null, high: null }
+      const base = {
+        name, unit: String(cell(r, map.unit) ?? '').trim(),
+        refLow: parseNumber(cell(r, map.low)) ?? rng.low, refHigh: parseNumber(cell(r, map.high)) ?? rng.high,
+        refText: map.range >= 0 && cell(r, map.range) != null ? String(cell(r, map.range)) : null,
+      }
+      if (layout === 'wide') {
+        for (const c of dateCols) {
+          const v = r[c]
+          if (v == null || v === '') continue
+          const n = parseNumber(v)
+          rows.push(mkRow({ ...base, date: toISODate(grid[headerIdx][c])!, value: n, valueText: n == null || String(v).match(/[<>]/) ? String(v) : null }, sheetLab))
+        }
+      } else {
+        const date = toISODate(cell(r, map.date))
+        const v = cell(r, map.value)
+        if (!date || v == null || v === '') continue
+        const n = parseNumber(v)
+        const lab = String(cell(r, map.lab) ?? '').trim() || sheetLab
+        rows.push({ ...mkRow({ ...base, date, value: n, valueText: n == null || String(v).match(/[<>]/) ? String(v) : null }, lab), ...(lab ? { rowLab: lab } : {}) } as Row)
+      }
+    }
+    if (!rows.length) return setErr('No results found with that column mapping. Check the columns and try again.')
+    setErr('')
+    setDraft({ ...blankDraft(book.name, null), lab: sheetLab, title: 'Lab results', rows })
+    setBook(null)
+  }
+
+  // ---------- save ----------
+  const setRow = (i: number, patch: Partial<Row>) => setDraft((d) => d && { ...d, rows: d.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) })
+  const included = draft?.rows.filter((r) => r.include) ?? []
+  const unmatched = included.filter((r) => !r.biomarkerId).length
+
+  const save = async () => {
+    if (!draft || !person || !household) return
+    setBusy('Saving…'); setErr('')
+    try {
+      const findOrCreate = async (table: 'practitioners' | 'facilities', list: { id: string; name: string }[], name: string) => {
+        const n = name.trim()
+        if (!n) return null
+        const hit = list.find((x) => normName(x.name) === normName(n))
+        if (hit) return hit.id
+        const { data, error } = await supabase.from(table).insert({ household_id: household.id, name: n }).select('id').single()
+        if (error) throw error
+        return data.id as string
+      }
+      const practitioner_id = await findOrCreate('practitioners', practitioners, draft.practitioner)
+      const facility_id = await findOrCreate('facilities', facilities, draft.facility)
+
+      // custom markers
+      const created = new Map<string, string>()
+      for (const r of included.filter((x) => x.biomarkerId === '__new')) {
+        const key = normName(r.name)
+        if (created.has(key)) continue
+        const { data, error } = await supabase.from('biomarkers').insert({
+          slug: `custom_${household.id.slice(0, 8)}_${key}`.slice(0, 80), name: r.name, category: 'custom',
+          canonical_unit: r.unit || null, household_id: household.id, sort_order: 1000,
+        }).select('id').single()
+        if (error) throw error
+        created.set(key, data.id as string)
+      }
+      const bmById = new Map(biomarkers.map((b) => [b.id, b]))
+
+      // one event per distinct date (a spreadsheet can hold years of draws)
+      const dates = [...new Set(included.map((r) => r.date))]
+      if (!dates.length) dates.push(draft.date)
+      const eventIds = new Map<string, string>()
+      for (const d of dates) {
+        const main = d === draft.date || dates.length === 1
+        const { data, error } = await supabase.from('events').insert({
+          person_id: person.id, event_type: draft.eventType, occurred_on: d,
+          title: draft.title.trim() || [draft.modality, draft.bodyPart].filter(Boolean).join(' ') || EVENT_LABELS[draft.eventType],
+          practitioner_id, facility_id,
+          summary: main ? draft.summary || null : null, findings: main ? draft.findings || null : null, impression: main ? draft.impression || null : null,
+          details: { ...(draft.lab ? { lab_provider: draft.lab } : {}), ...(draft.eventType === 'imaging' ? { modality: draft.modality, body_part: draft.bodyPart } : {}), source: draft.source },
+          document_id: draft.documentId,
+        }).select('id').single()
+        if (error) throw error
+        eventIds.set(d, data.id as string)
+      }
+
+      const meas = included.map((r) => {
+        const lab = (r as Row & { rowLab?: string }).rowLab ?? draft.lab
+        const bid = r.biomarkerId === '__new' ? created.get(normName(r.name))! : r.biomarkerId || null
+        const b = bid ? bmById.get(bid) : null
+        return {
+          person_id: person.id, event_id: eventIds.get(r.date), biomarker_id: bid, measured_on: r.date, raw_name: r.name,
+          lab_provider: lab || null, value: r.value, value_text: r.valueText, unit: r.unit || null,
+          value_canonical: r.biomarkerId === '__new' ? r.value : toCanonical(r.value, r.unit, b, conversions),
+          ref_low: r.refLow, ref_high: r.refHigh, ref_text: r.refText, flag: r.flag, document_id: draft.documentId,
+        }
+      })
+      if (meas.length) { const { error } = await supabase.from('measurements').insert(meas); if (error) throw error }
+
+      // remember the matches the user made by hand, so this lab's name is recognised next time
+      const learned = new Map<string, { biomarker_id: string; alias: string; lab_provider: string | null; household_id: string }>()
+      for (const r of included) {
+        if (r.auto || !r.biomarkerId || r.biomarkerId === '__new') continue
+        learned.set(normName(r.name), { biomarker_id: r.biomarkerId, alias: r.name, lab_provider: null, household_id: household.id })
+      }
+      for (const a of learned.values()) await supabase.from('biomarker_aliases').insert(a) // duplicates are rejected by the unique index; fine
+
+      if (draft.variants.length) {
+        const { error } = await supabase.from('genetic_variants').insert(draft.variants.map((v) => ({ ...v, person_id: person.id, source: draft.lab || draft.source, document_id: draft.documentId })))
+        if (error) throw error
+      }
+      if (draft.documentId) await supabase.from('documents').update({ status: 'imported' }).eq('id', draft.documentId)
+      await reload()
+      setDone(`Saved ${meas.length} result${meas.length === 1 ? '' : 's'}${draft.variants.length ? `, ${draft.variants.length} genetic findings` : ''} and ${dates.length} timeline event${dates.length === 1 ? '' : 's'} for ${person.display_name}.`)
+      setDraft(null)
+    } catch (e) { setErr((e as Error).message) } finally { setBusy('') }
+  }
+
+  if (!person) return null
+  const cats = [...new Set(biomarkers.map((b) => (b.household_id ? 'custom' : b.category)))]
+  const colSelect = (key: string, label: string, optional = true) => (
+    <div className="field"><label>{label}</label>
+      <select value={map[key] ?? -1} onChange={(e) => setMap({ ...map, [key]: Number(e.target.value) })}>
+        {optional && <option value={-1}>Not in this file</option>}
+        {headers.map((h, i) => <option key={i} value={i}>{h || `Column ${i + 1}`}</option>)}
+      </select></div>
+  )
+
+  return (
+    <div>
+      <h1>Import</h1>
+      <div className="muted" style={{ marginBottom: 14 }}>Add a lab report, DEXA report, imaging report, visit summary or spreadsheet for <b>{person.display_name}</b>. Nothing is saved until you review it.</div>
+
+      {!draft && !book && (
+        <div className="card">
+          <label htmlFor="file" style={{ display: 'block', border: '1.5px dashed var(--axis)', borderRadius: 12, padding: '36px 16px', textAlign: 'center', cursor: 'pointer', color: 'var(--ink)' }}
+            onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) void onFile(f) }}>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>{busy || 'Drop a file here, or click to choose'}</div>
+            <div className="muted small" style={{ marginTop: 4 }}>PDF or photo of a report (read automatically), or a spreadsheet: xlsx, xls, csv</div>
+          </label>
+          <input id="file" type="file" hidden disabled={!!busy} accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv,.tsv" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void onFile(f) }} />
+          <div className="row" style={{ marginTop: 12 }}>
+            <button className="link" onClick={() => setDraft(blankDraft('Entered by hand', null))}>Or enter results by hand</button>
+          </div>
+          {done && <div className="ok" style={{ marginTop: 10 }}>{done} <Link to="/biomarkers">See biomarkers</Link> or the <Link to="/">timeline</Link>.</div>}
+          {err && <div className="err">{err}</div>}
+        </div>
+      )}
+
+      {book && (
+        <div className="card">
+          <h2>Match the columns in {book.name}</h2>
+          <div className="grid3">
+            {Object.keys(book.sheets).length > 1 && <div className="field"><label>Sheet</label>
+              <select value={sheet} onChange={(e) => pickSheet(e.target.value, book.sheets[e.target.value])}>{Object.keys(book.sheets).map((n) => <option key={n}>{n}</option>)}</select></div>}
+            <div className="field"><label>Layout</label>
+              <select value={layout} onChange={(e) => setLayout(e.target.value as 'long' | 'wide')}>
+                <option value="long">One result per row (date, test, value)</option>
+                <option value="wide">One test per row, one column per date</option>
+              </select></div>
+            <div className="field"><label>Lab (if the same for all rows)</label><input value={sheetLab} onChange={(e) => setSheetLab(e.target.value)} placeholder="Labcorp, Quest…" /></div>
+          </div>
+          <div className="grid3">
+            {colSelect('name', 'Test name', false)}
+            {layout === 'long' && colSelect('date', 'Date', false)}
+            {layout === 'long' && colSelect('value', 'Value', false)}
+            {colSelect('unit', 'Unit')}
+            {colSelect('range', 'Reference range (e.g. "65-99")')}
+            {colSelect('low', 'Range low')}
+            {colSelect('high', 'Range high')}
+            {layout === 'long' && colSelect('lab', 'Lab')}
+          </div>
+          {layout === 'wide' && <p className="muted small">{dateCols.length} date column{dateCols.length === 1 ? '' : 's'} found: {dateCols.slice(0, 6).map((c) => fmtDate(toISODate(grid[headerIdx][c]))).join(', ')}{dateCols.length > 6 ? '…' : ''}</p>}
+          <div style={{ overflow: 'auto', maxHeight: 180, border: '1px solid var(--grid)', borderRadius: 8, marginBottom: 10 }}>
+            <table><thead><tr>{headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
+              <tbody>{grid.slice(headerIdx + 1, headerIdx + 5).map((r, i) => <tr key={i}>{headers.map((_, c) => <td key={c} className="small">{r[c] instanceof Date ? toISODate(r[c]) : String(r[c] ?? '')}</td>)}</tr>)}</tbody></table>
+          </div>
+          {err && <div className="err">{err}</div>}
+          <div className="row" style={{ justifyContent: 'flex-end' }}><button onClick={() => setBook(null)}>Cancel</button><button className="primary" onClick={buildFromSheet}>Continue to review</button></div>
+        </div>
+      )}
+
+      {draft && (
+        <>
+          <div className="card">
+            <h2>Review: {draft.source}</h2>
+            <div className="grid3">
+              <div className="field"><label>What is this?</label>
+                <select value={draft.eventType} onChange={(e) => setDraft({ ...draft, eventType: e.target.value as EventType })}>{Object.entries(EVENT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+              <div className="field"><label>Date</label><input type="date" value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value, rows: draft.rows.map((r) => (r.date === draft.date ? { ...r, date: e.target.value } : r)) })} /></div>
+              <div className="field"><label>Title</label><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></div>
+              <div className="field"><label>Lab company</label><input list="labs" value={draft.lab} onChange={(e) => setDraft({ ...draft, lab: e.target.value })} /><datalist id="labs"><option value="Labcorp" /><option value="Quest Diagnostics" /></datalist></div>
+              <div className="field"><label>Doctor</label><input list="pracs" value={draft.practitioner} onChange={(e) => setDraft({ ...draft, practitioner: e.target.value })} /><datalist id="pracs">{practitioners.map((p) => <option key={p.id} value={p.name} />)}</datalist></div>
+              <div className="field"><label>Facility</label><input list="facs" value={draft.facility} onChange={(e) => setDraft({ ...draft, facility: e.target.value })} /><datalist id="facs">{facilities.map((p) => <option key={p.id} value={p.name} />)}</datalist></div>
+            </div>
+            {draft.eventType === 'imaging' && <div className="grid2">
+              <div className="field"><label>Imaging type</label><input value={draft.modality} onChange={(e) => setDraft({ ...draft, modality: e.target.value })} /></div>
+              <div className="field"><label>Body part</label><input value={draft.bodyPart} onChange={(e) => setDraft({ ...draft, bodyPart: e.target.value })} /></div></div>}
+            {(draft.eventType !== 'lab_draw' || draft.summary || draft.findings || draft.impression) && <>
+              <div className="field"><label>Notes</label><textarea value={draft.summary} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} /></div>
+              <div className="grid2">
+                <div className="field"><label>Findings</label><textarea value={draft.findings} onChange={(e) => setDraft({ ...draft, findings: e.target.value })} /></div>
+                <div className="field"><label>Impression or diagnosis</label><textarea value={draft.impression} onChange={(e) => setDraft({ ...draft, impression: e.target.value })} /></div>
+              </div></>}
+          </div>
+
+          <div className="card">
+            <div className="row between">
+              <h2 style={{ margin: 0 }}>Results ({included.length} of {draft.rows.length} selected)</h2>
+              <button onClick={() => setDraft({ ...draft, rows: [...draft.rows, { include: true, date: draft.date, name: '', value: null, valueText: null, unit: '', refLow: null, refHigh: null, refText: null, flag: null, loinc: null, biomarkerId: '', auto: false, dupe: false }] })}>Add a row</button>
+            </div>
+            {unmatched > 0 && <p className="small" style={{ margin: '8px 0' }}><span className="badge"><b style={{ color: 'var(--warning)' }}>!</b>{unmatched} not matched</span> Pick the marker each one belongs to. Your choice is remembered, so this lab's name will match automatically next time.</p>}
+            {draft.rows.length === 0 ? <p className="muted small">No measured results. That's expected for imaging reports and visit notes.</p> : (
+              <div style={{ overflowX: 'auto' }}>
+                <table>
+                  <thead><tr><th /><th>Name on the report</th><th>Marker</th><th>Value</th><th>Unit</th><th>Range low</th><th>Range high</th><th>Date</th></tr></thead>
+                  <tbody>
+                    {draft.rows.map((r, i) => (
+                      <tr key={i} style={r.include ? undefined : { opacity: 0.5 }}>
+                        <td><input type="checkbox" checked={r.include} onChange={(e) => setRow(i, { include: e.target.checked })} aria-label="Include" /></td>
+                        <td style={{ minWidth: 170 }}><input value={r.name} onChange={(e) => { const b = matcher.match(e.target.value, draft.lab); setRow(i, { name: e.target.value, biomarkerId: b?.id ?? r.biomarkerId, auto: !!b }) }} />
+                          {r.dupe && <div className="muted small">Already saved</div>}</td>
+                        <td style={{ minWidth: 190 }}>
+                          <select value={r.biomarkerId} onChange={(e) => setRow(i, { biomarkerId: e.target.value, auto: false })} style={r.include && !r.biomarkerId ? { borderColor: 'var(--warning)' } : undefined}>
+                            <option value="">Not matched (keep lab's name)</option>
+                            <option value="__new">Create a new marker for this</option>
+                            {cats.map((c) => <optgroup key={c} label={CATEGORY_LABELS[c] ?? c}>
+                              {biomarkers.filter((b) => (b.household_id ? 'custom' : b.category) === c).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</optgroup>)}
+                          </select></td>
+                        <td style={{ width: 90 }}><input className="num" value={r.valueText ?? (r.value ?? '')} onChange={(e) => { const n = parseNumber(e.target.value); setRow(i, { value: n, valueText: String(n) === e.target.value.trim() ? null : e.target.value }) }} /></td>
+                        <td style={{ width: 90 }}><input value={r.unit} onChange={(e) => setRow(i, { unit: e.target.value })} /></td>
+                        <td style={{ width: 80 }}><input className="num" value={r.refLow ?? ''} onChange={(e) => setRow(i, { refLow: e.target.value === '' ? null : parseNumber(e.target.value) })} /></td>
+                        <td style={{ width: 80 }}><input className="num" value={r.refHigh ?? ''} onChange={(e) => setRow(i, { refHigh: e.target.value === '' ? null : parseNumber(e.target.value) })} /></td>
+                        <td style={{ width: 140 }}><input type="date" value={r.date} onChange={(e) => setRow(i, { date: e.target.value })} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {draft.variants.length > 0 && <p className="small">{draft.variants.length} genetic finding{draft.variants.length === 1 ? '' : 's'} will be added to the Genetics page: {draft.variants.slice(0, 8).map((v) => v.gene ?? v.rsid).join(', ')}</p>}
+            {err && <div className="err">{err}</div>}
+            <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+              <button onClick={() => { setDraft(null); setErr('') }}>Discard</button>
+              <button className="primary" disabled={!!busy || included.some((r) => !r.name.trim())} onClick={save}>{busy || `Save to ${person.display_name}'s record`}</button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
