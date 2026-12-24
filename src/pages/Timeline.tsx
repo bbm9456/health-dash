@@ -131,8 +131,9 @@ export function TimelinePage() {
                         const flagged = measByEvent.get(x.e.id)!.filter((m) => m.value != null && ((m.ref_low != null && m.value < m.ref_low) || (m.ref_high != null && m.value > m.ref_high)))
                         return flagged.length ? <> · <span>{flagged.length} outside lab range: </span>{flagged.slice(0, 6).map((m, k) => (
                           <span key={m.id}>{k ? ', ' : ''}{m.biomarker_id ? <Link to={`/biomarkers/${m.biomarker_id}`}>{biomarkerById.get(m.biomarker_id)?.short_name ?? m.raw_name}</Link> : m.raw_name} {fmtNum(m.value)}</span>
-                        ))}{flagged.length > 6 ? '…' : ''}</> : <> · all within lab ranges</>
+                        ))}{flagged.length > 6 ? '…' : ''}</> : measByEvent.get(x.e.id)!.some((m) => m.ref_low != null || m.ref_high != null) ? <> · all within lab ranges</> : null
                       })()}
+                      {x.e.event_type === 'dexa' && <> · <Link to="/body">See by body region</Link></>}
                     </div>
                   )}
                 </div>
