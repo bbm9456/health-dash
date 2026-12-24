@@ -91,7 +91,7 @@ export const fmtDate = (iso: string | null | undefined) => {
 export const fmtNum = (n: number | null | undefined) => {
   if (n == null) return '–'
   const a = Math.abs(n)
-  return a >= 100 ? n.toFixed(0) : a >= 10 ? (+n.toFixed(1)).toString() : (+n.toFixed(2)).toString()
+  return a >= 100 ? n.toFixed(0) : a >= 10 ? (+n.toFixed(1)).toString() : a >= 1 ? (+n.toFixed(2)).toString() : (+n.toFixed(3)).toString()
 }
 export const today = () => {
   const d = new Date()

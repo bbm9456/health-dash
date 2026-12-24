@@ -27,20 +27,53 @@ export const currentTarget = (targets: Target[], biomarkerId: string, on?: strin
     .sort((a, b) => b.effective_from.localeCompare(a.effective_from))[0] ?? null
 
 export type Status = 'on_target' | 'off_target' | 'in_range' | 'out_of_range' | 'none'
-export function statusOf(p: Pt, target: Target | null): Status {
+/** 1 slight, 2 moderate, 3 far. 0 when the value is inside the range, or when distance can't be graded. */
+export type Level = 0 | 1 | 2 | 3
+export interface Deviation { side: 'above' | 'below' | null; excess: number; level: Level }
+
+/**
+ * How far a value sits outside a range, as the larger of its distance relative to the limit it crossed and relative to
+ * the width of the range. Width alone understates lows on wide ranges (ferritin 20 against 30-400); the limit alone
+ * understates tightly controlled markers (sodium, A1c).
+ * This is distance only, not a clinical judgement.
+ */
+export function deviation(value: number, low: number | null, high: number | null): Deviation {
+  const above = high != null && value > high
+  const below = low != null && value < low
+  if (!above && !below) return { side: null, excess: 0, level: 0 }
+  const limit = (above ? high : low)!
+  const scales = [Math.abs(limit), low != null && high != null ? high - low : 0].filter((x) => x > 0)
+  const side = above ? 'above' as const : 'below' as const
+  if (!scales.length) return { side, excess: 0, level: 0 }
+  const excess = Math.abs(value - limit) / Math.min(...scales)
+  return { side, excess, level: excess < 0.15 ? 1 : excess < 0.5 ? 2 : 3 }
+}
+
+export interface Assessment extends Deviation { status: Status; lab: Deviation }
+/** A personal range decides the status when there is one; the lab's own range is always assessed as well. */
+export function assess(p: Pt, target: Target | null): Assessment {
+  const lab = deviation(p.value, p.refLow, p.refHigh)
   if (target) {
-    const ok = (target.target_low == null || p.value >= target.target_low) && (target.target_high == null || p.value <= target.target_high)
-    return ok ? 'on_target' : 'off_target'
+    const own = deviation(p.value, target.target_low, target.target_high)
+    return { ...own, status: own.side ? 'off_target' : 'on_target', lab }
   }
-  if (p.refLow == null && p.refHigh == null) return 'none'
-  return (p.refLow != null && p.value < p.refLow) || (p.refHigh != null && p.value > p.refHigh) ? 'out_of_range' : 'in_range'
+  if (p.refLow == null && p.refHigh == null) return { ...lab, status: 'none', lab }
+  return { ...lab, status: lab.side ? 'out_of_range' : 'in_range', lab }
 }
-export const STATUS_LABEL: Record<Status, { text: string; icon: string; color: string }> = {
-  on_target: { text: 'On target', icon: '✓', color: 'var(--good)' },
-  off_target: { text: 'Off target', icon: '!', color: 'var(--warning)' },
-  in_range: { text: 'In lab range', icon: '✓', color: 'var(--ink-2)' },
-  out_of_range: { text: 'Outside lab range', icon: '▲', color: 'var(--critical)' },
-  none: { text: 'No range', icon: '·', color: 'var(--axis)' },
+
+const LEVEL_WORD = ['', 'Slightly ', 'Moderately ', 'Far ']
+const cap = (x: string) => x[0].toUpperCase() + x.slice(1)
+/** "Slightly above", "Far below"; plain "Above" when the distance can't be graded. */
+export const deviationText = (d: Deviation) => (d.side ? cap(`${LEVEL_WORD[d.level]}${d.side}`) : '')
+export function statusText(a: Assessment) {
+  if (a.status === 'none') return 'No range'
+  const range = a.status === 'on_target' || a.status === 'off_target' ? 'your range' : 'lab range'
+  return a.side ? `${deviationText(a)} ${range}` : `In ${range}`
 }
+export const needsAttention = (a: Assessment | null) => a?.status === 'off_target' || a?.status === 'out_of_range'
+
+/** Percent change from the previous result, or null when there is nothing to compare with. */
+export const pctChange = (value: number, prev: number | undefined) => (prev == null || prev === 0 ? null : ((value - prev) / Math.abs(prev)) * 100)
+
 export const rangeText = (low: number | null, high: number | null, fmt: (n: number) => string) =>
   low != null && high != null ? `${fmt(low)}–${fmt(high)}` : high != null ? `under ${fmt(high)}` : low != null ? `over ${fmt(low)}` : ''
