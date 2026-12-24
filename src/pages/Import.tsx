@@ -280,7 +280,7 @@ export function ImportPage() {
           <div className="row" style={{ marginTop: 12 }}>
             <button className="link" onClick={() => setDraft(blankDraft('Entered by hand', null))}>Or enter results by hand</button>
           </div>
-          {done && <div className="ok" style={{ marginTop: 10 }}>{done} <Link to="/biomarkers">See biomarkers</Link> or the <Link to="/">timeline</Link>.</div>}
+          {done && <div className="ok" style={{ marginTop: 10 }}>{done} <Link to="/biomarkers">See biomarkers</Link> or the <Link to="/timeline">timeline</Link>.</div>}
           {err && <div className="err">{err}</div>}
         </div>
       )}

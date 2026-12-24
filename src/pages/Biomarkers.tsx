@@ -6,9 +6,9 @@ import { CATEGORY_LABELS, type Biomarker, type Measurement, type Target } from '
 import { Sparkline } from '../components/SeriesChart'
 import { StatusBadge } from '../components/StatusBadge'
 import { TargetForm } from '../components/TargetForm'
-import { assess, currentTarget, needsAttention, pctChange, rangeText, toSeries, type Assessment, type Pt } from '../lib/series'
+import { currentTarget, latestRows, needsAttention, rangeText, type Row } from '../lib/series'
+import { AREAS, inArea } from '../lib/areas'
 
-interface Row { b: Biomarker; series: Pt[]; last: Pt; delta: number | null; pct: number | null; target: Target | null; status: Assessment }
 type SortKey = 'change' | 'status' | 'date'
 const SORT_KEYS: SortKey[] = ['change', 'status', 'date']
 const SORT_LABEL: Record<SortKey, [desc: string, asc: string]> = {
@@ -67,20 +67,9 @@ export function BiomarkersPage() {
     if (data) setTargets(data as Target[])
   }, [person])
 
-  const rows = useMemo(() => {
-    const by = new Map<string, Measurement[]>()
-    for (const m of meas) if (m.biomarker_id) by.set(m.biomarker_id, [...(by.get(m.biomarker_id) ?? []), m])
-    return biomarkers.filter((b) => by.has(b.id)).flatMap((b): Row[] => {
-      const series = toSeries(by.get(b.id)!, b, conversions)
-      const last = series.at(-1), prev = series.at(-2)
-      if (!last) return []
-      const target = currentTarget(targets, b.id)
-      return [{
-        b, series, last, target, delta: prev ? last.value - prev.value : null,
-        pct: pctChange(last.value, prev?.value), status: assess(last, target),
-      }]
-    })
-  }, [meas, targets, biomarkers, conversions])
+  const allRows = useMemo(() => latestRows(meas, targets, biomarkers, conversions), [meas, targets, biomarkers, conversions])
+  const area = AREAS.find((x) => x.key === params.get('area')) ?? null
+  const rows = useMemo(() => (area ? allRows.filter((r) => inArea(area, r.b)) : allRows), [allRows, area])
 
   const unmatched = useMemo(() => {
     const names = new Map<string, number>()
@@ -109,12 +98,17 @@ export function BiomarkersPage() {
         <div><h1>Biomarkers</h1><div className="muted">Labs, DEXA and vitals for {person.display_name}, latest value and trend.</div></div>
         <Link to="/import"><button className="primary">Import results</button></Link>
       </div>
-      {loaded && rows.length === 0 ? (
+      {loaded && allRows.length === 0 ? (
         <div className="card"><h2>No results yet</h2><p className="muted"><Link to="/import">Import a lab report, DEXA report or spreadsheet</Link> to see trends here.</p></div>
       ) : (
         <>
           <div className="row" style={{ marginBottom: 12 }}>
             <input style={{ maxWidth: 260 }} placeholder="Search markers" value={q} onChange={(e) => setQ(e.target.value)} />
+            <select aria-label="Health area" style={{ width: 'auto' }} value={area?.key ?? ''}
+              onChange={(e) => { const v = e.target.value; setParams((p) => { if (v) p.set('area', v); else p.delete('area'); return p }, { replace: true }) }}>
+              <option value="">All areas</option>
+              {AREAS.map((x) => <option key={x.key} value={x.key}>{x.title}</option>)}
+            </select>
             <button className={`chip ${only === 'all' ? 'on' : ''}`} onClick={() => setOnly('all')}>All {rows.length}</button>
             <button className={`chip ${only === 'attention' ? 'on' : ''}`} onClick={() => setOnly('attention')}>Needs attention {attention}</button>
             <select aria-label="Sort markers" style={{ width: 'auto', marginLeft: 'auto' }} value={sortKey ? `${sortKey}:${asc ? 'asc' : 'desc'}` : ''}
@@ -123,6 +117,7 @@ export function BiomarkersPage() {
               {SORT_KEYS.flatMap((k) => (['desc', 'asc'] as const).map((d, i) => <option key={k + d} value={`${k}:${d}`}>{SORT_LABEL[k][i]}</option>))}
             </select>
           </div>
+          {loaded && shown.length === 0 && <div className="card muted">No markers match.</div>}
           {groups.map((g) => (
             <div className="card" key={g.key}>
               <h2>{g.title}</h2>
@@ -157,7 +152,7 @@ export function BiomarkersPage() {
           ))}
           <p className="muted small">In the trend charts, grey shading is the lab range from the latest result and green is your own range.</p>
           <p className="muted small">Slightly, moderately and far describe distance outside the range: under 15%, 15 to 50%, and over 50% of the limit or of the range's width, whichever shows the bigger gap. They are not a medical judgement.</p>
-          {unmatched.length > 0 && (
+          {!area && unmatched.length > 0 && (
             <div className="card">
               <h2>Not matched to a marker yet</h2>
               <p className="muted small">These results were saved under the lab's own name. Match them on the <Link to="/import">import page</Link> the next time they appear, or re-import the file.</p>

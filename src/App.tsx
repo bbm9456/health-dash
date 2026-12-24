@@ -5,6 +5,7 @@ import { supabase } from './lib/supabase'
 import { AppProvider, useApp } from './lib/app'
 import { AuthPage, MfaChallenge } from './pages/Auth'
 import { Onboarding } from './pages/Onboarding'
+import { OverviewPage } from './pages/Overview'
 import { TimelinePage } from './pages/Timeline'
 import { BiomarkersPage } from './pages/Biomarkers'
 import { BiomarkerDetailPage } from './pages/BiomarkerDetail'
@@ -48,7 +49,8 @@ function Shell() {
             {people.map((p) => <option key={p.id} value={p.id}>{p.display_name}</option>)}
           </select>
         </div>
-        {nav('/', 'Timeline')}
+        {nav('/', 'Overview')}
+        {nav('/timeline', 'Timeline')}
         {nav('/biomarkers', 'Biomarkers')}
         {nav('/body', 'Body scans')}
         {nav('/supplements', 'Supplements')}
@@ -62,7 +64,8 @@ function Shell() {
       </aside>
       <main className="main" key={person?.id}>
         <Routes>
-          <Route path="/" element={<TimelinePage />} />
+          <Route path="/" element={<OverviewPage />} />
+          <Route path="/timeline" element={<TimelinePage />} />
           <Route path="/biomarkers" element={<BiomarkersPage />} />
           <Route path="/biomarkers/:id" element={<BiomarkerDetailPage />} />
           <Route path="/body" element={<BodyScansPage />} />

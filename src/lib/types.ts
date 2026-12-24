@@ -78,6 +78,6 @@ export const KIND_LABELS: Record<InterventionKind, string> = {
 export const CATEGORY_LABELS: Record<string, string> = {
   lipids: 'Lipids', metabolic: 'Metabolic', kidney: 'Kidney', liver: 'Liver',
   electrolytes: 'Electrolytes & minerals', cbc: 'Blood count', iron: 'Iron',
-  inflammation: 'Inflammation', thyroid: 'Thyroid', hormones: 'Hormones', vitamins: 'Vitamins & nutrients',
+  minerals: 'Minerals', fatty_acids: 'Fatty acids', inflammation: 'Inflammation', thyroid: 'Thyroid', hormones: 'Hormones', vitamins: 'Vitamins & nutrients',
   body_composition: 'Body composition (DEXA)', vitals: 'Vitals & fitness', custom: 'Custom',
 }
