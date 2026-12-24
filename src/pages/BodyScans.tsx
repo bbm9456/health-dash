@@ -1,0 +1,287 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { supabase } from '../lib/supabase'
+import { fmtDate, today, useApp } from '../lib/app'
+import type { DexaRegion, DexaRegionKey, HealthEvent, Note } from '../lib/types'
+import { TrendChart } from '../components/TrendChart'
+
+type MetricKey = 'fat_pct' | 'fat_lb' | 'lean_lb' | 'bmd_g_cm2' | 'volume_cm3'
+const METRICS: Record<MetricKey, { label: string; unit: string; color: string; digits: number }> = {
+  fat_pct: { label: 'Fat %', unit: '%', color: 'var(--s2)', digits: 1 },
+  fat_lb: { label: 'Fat mass', unit: 'lb', color: 'var(--s2)', digits: 1 },
+  lean_lb: { label: 'Lean mass', unit: 'lb', color: 'var(--s1)', digits: 1 },
+  bmd_g_cm2: { label: 'Bone density', unit: 'g/cm²', color: 'var(--s7)', digits: 3 },
+  volume_cm3: { label: 'Volume', unit: 'cm³', color: 'var(--s2)', digits: 0 },
+}
+type SectionKey = 'total' | 'arms' | 'legs' | 'trunk' | 'android' | 'gynoid' | 'visceral'
+const SECTIONS: { key: SectionKey; title: string; blurb: string; sides?: [DexaRegionKey, DexaRegionKey]; metrics: MetricKey[] }[] = [
+  { key: 'total', title: 'Whole body', blurb: 'Everything, including the head.', metrics: ['fat_pct', 'fat_lb', 'lean_lb', 'bmd_g_cm2'] },
+  { key: 'arms', title: 'Arms', blurb: 'Both arms together, or one side at a time.', sides: ['l_arm', 'r_arm'], metrics: ['fat_pct', 'fat_lb', 'lean_lb', 'bmd_g_cm2'] },
+  { key: 'legs', title: 'Legs', blurb: 'Both legs together, or one side at a time.', sides: ['l_leg', 'r_leg'], metrics: ['fat_pct', 'fat_lb', 'lean_lb', 'bmd_g_cm2'] },
+  { key: 'trunk', title: 'Trunk', blurb: 'Chest, back, abdomen and pelvis.', metrics: ['fat_pct', 'fat_lb', 'lean_lb', 'bmd_g_cm2'] },
+  { key: 'android', title: 'Waist', blurb: 'The "android" region around the belly. Part of the trunk.', metrics: ['fat_pct', 'fat_lb', 'lean_lb'] },
+  { key: 'gynoid', title: 'Hips', blurb: 'The "gynoid" region, hips and upper thighs. Overlaps the trunk and legs.', metrics: ['fat_pct', 'fat_lb', 'lean_lb'] },
+  { key: 'visceral', title: 'Visceral fat', blurb: 'Fat around the organs, inside the abdomen.', metrics: ['fat_lb', 'volume_cm3'] },
+]
+/** Percentile keys saved with each scan, by section and metric. */
+const PERCENTILE: Partial<Record<SectionKey, Partial<Record<MetricKey, string>>>> = {
+  total: { fat_pct: 'fat_pct', bmd_g_cm2: 'bmd' }, visceral: { fat_lb: 'vat_kg' },
+}
+const OVERVIEW: { key: DexaRegionKey; label: string; section: SectionKey }[] = [
+  { key: 'l_arm', label: 'Left arm', section: 'arms' }, { key: 'r_arm', label: 'Right arm', section: 'arms' },
+  { key: 'l_leg', label: 'Left leg', section: 'legs' }, { key: 'r_leg', label: 'Right leg', section: 'legs' },
+  { key: 'trunk', label: 'Trunk', section: 'trunk' },
+]
+
+const digitsFor = (region: SectionKey, k: MetricKey) => (region === 'visceral' && k === 'fat_lb' ? 2 : METRICS[k].digits)
+const signed = (d: number, digits: number) => {
+  const s = Math.abs(d).toFixed(digits)
+  return Number(s) === 0 ? 'No change' : `${d > 0 ? '+' : '−'}${s}`
+}
+const ordinal = (n: number) => {
+  const r = n % 100
+  return `${n}${r >= 11 && r <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`
+}
+type Scan = { event: HealthEvent; regions: Map<DexaRegionKey, DexaRegion> }
+interface ScanDetails { reference_ages?: [number, number]; percentiles?: Record<string, number> }
+
+export function BodyScansPage() {
+  const { person } = useApp()
+  const [events, setEvents] = useState<HealthEvent[]>([])
+  const [regions, setRegions] = useState<DexaRegion[]>([])
+  const [notes, setNotes] = useState<Note[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [err, setErr] = useState('')
+  const [picked, setPicked] = useState<{ from: string; to: string } | null>(null)
+
+  const load = useCallback(async () => {
+    if (!person) return
+    const [e, r, n] = await Promise.all([
+      supabase.from('events').select('*').eq('person_id', person.id).eq('event_type', 'dexa').order('occurred_on'),
+      supabase.from('dexa_regions').select('*').eq('person_id', person.id),
+      supabase.from('notes').select('*').eq('person_id', person.id).not('dexa_region', 'is', null).order('created_at', { ascending: false }),
+    ])
+    setErr((e.error ?? r.error ?? n.error)?.message ?? '')
+    setEvents((e.data ?? []) as HealthEvent[]); setRegions((r.data ?? []) as DexaRegion[]); setNotes((n.data ?? []) as Note[])
+    setLoaded(true)
+  }, [person])
+  useEffect(() => { void load() }, [load])
+
+  const scans = useMemo<Scan[]>(() => events.map((event) => ({
+    event, regions: new Map(regions.filter((r) => r.event_id === event.id).map((r) => [r.region, r])),
+  }))
+    .filter((s) => s.regions.size > 0)
+    .sort((a, b) => a.event.occurred_on.localeCompare(b.event.occurred_on)), [events, regions])
+
+  if (!person || !loaded) return null
+  if (!scans.length) return (
+    <div>
+      <h1>Body scans</h1>
+      {err ? <div className="err">Could not load scans: {err}</div>
+        : <div className="card" style={{ marginTop: 14 }}><h2>No scans yet</h2><p className="muted">DEXA scans with a body-region breakdown for {person.display_name} will show up here.</p></div>}
+    </div>
+  )
+
+  const first = scans[0], last = scans[scans.length - 1], prev = scans[Math.max(0, scans.length - 2)]
+  const byId = (id: string | undefined) => scans.find((s) => s.event.id === id)
+  let from = byId(picked?.from) ?? prev, to = byId(picked?.to) ?? last
+  if (from.event.occurred_on > to.event.occurred_on) [from, to] = [to, from]
+  const compare = (a: Scan, b: Scan) => setPicked({ from: a.event.id, to: b.event.id })
+  const isPair = (a: Scan, b: Scan) => from === a && to === b
+  const options = [...scans].reverse().map((s) => <option key={s.event.id} value={s.event.id}>{fmtDate(s.event.occurred_on)}</option>)
+
+  return (
+    <div>
+      <h1>Body scans</h1>
+      <div className="muted">{scans.length} DEXA {scans.length === 1 ? 'scan' : 'scans'} for {person.display_name}, {fmtDate(first.event.occurred_on)}{scans.length > 1 ? ` to ${fmtDate(last.event.occurred_on)}` : ''}.</div>
+
+      <div className="comparebar">
+        <div className="row" style={{ marginBottom: 8 }}>
+          <span className="small muted">Compare</span>
+          <select aria-label="Earlier scan" value={from.event.id} onChange={(e) => compare(byId(e.target.value)!, to)}>{options}</select>
+          <span className="small muted">with</span>
+          <select aria-label="Later scan" value={to.event.id} onChange={(e) => compare(from, byId(e.target.value)!)}>{options}</select>
+          {scans.length > 1 && <button className={`chip ${isPair(prev, last) ? 'on' : ''}`} onClick={() => compare(prev, last)}>Last two scans</button>}
+          {scans.length > 2 && <button className={`chip ${isPair(first, last) ? 'on' : ''}`} onClick={() => compare(first, last)}>First to latest</button>}
+        </div>
+        <nav className="regionnav" aria-label="Body regions">
+          {SECTIONS.map((s) => <a key={s.key} href={`#${s.key}`}>{s.title}</a>)}
+        </nav>
+      </div>
+
+      {from !== to && <Overview from={from} to={to} />}
+      {SECTIONS.map((s) => (
+        <Section key={s.key} section={s} scans={scans} from={from} to={to} personId={person.id} sex={person.sex}
+          notes={notes.filter((n) => n.dexa_region === s.key)} reload={load} />
+      ))}
+    </div>
+  )
+}
+
+function Overview({ from, to }: { from: Scan; to: Scan }) {
+  const rows = OVERVIEW.map((o) => {
+    const a = from.regions.get(o.key), b = to.regions.get(o.key)
+    const diff = (k: 'fat_lb' | 'lean_lb') => (a?.[k] != null && b?.[k] != null ? b[k]! - a[k]! : null)
+    return { ...o, fat: diff('fat_lb'), lean: diff('lean_lb') }
+  })
+  const max = Math.max(0.1, ...rows.flatMap((r) => [Math.abs(r.fat ?? 0), Math.abs(r.lean ?? 0)]))
+  const bar = (d: number | null, color: string) => {
+    if (d == null) return <span className="muted">–</span>
+    const width = (Math.abs(d) / max) * 50
+    return (
+      <div className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
+        <svg width="100%" height="14" style={{ flex: 1, minWidth: 28 }} aria-hidden="true">
+          <line x1="50%" x2="50%" y1="0" y2="14" stroke="var(--axis)" />
+          <rect x={`${d < 0 ? 50 - width : 50}%`} width={`${width}%`} y="2" height="10" rx="2" fill={color} />
+        </svg>
+        <span className="num small" style={{ width: 66, textAlign: 'right' }}>{signed(d, 1)}{Number(d.toFixed(1)) === 0 ? '' : ' lb'}</span>
+      </div>
+    )
+  }
+  return (
+    <div className="card">
+      <h2>Where it changed</h2>
+      <div className="muted small" style={{ marginBottom: 6 }}>{fmtDate(from.event.occurred_on)} to {fmtDate(to.event.occurred_on)}. Bars to the right are gains, to the left are losses.</div>
+      <div className="scroll">
+        <table>
+          <thead><tr><th style={{ width: 84 }}>Region</th>
+            <th><i className="dot" style={{ background: 'var(--s2)' }} /> Fat</th>
+            <th><i className="dot" style={{ background: 'var(--s1)' }} /> Lean mass</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key}><td><a href={`#${r.section}`}>{r.label}</a></td><td>{bar(r.fat, 'var(--s2)')}</td><td>{bar(r.lean, 'var(--s1)')}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function Section({ section, scans, from, to, notes, personId, sex, reload }: {
+  section: (typeof SECTIONS)[number]; scans: Scan[]; from: Scan; to: Scan; notes: Note[]
+  personId: string; sex: string | null; reload: () => Promise<void>
+}) {
+  const [side, setSide] = useState<DexaRegionKey>(section.key)
+  const [hoverId, setHoverId] = useState<string | null>(null)
+  const [open, setOpen] = useState<'none' | 'table' | 'notes'>('none')
+  const same = from === to
+  const val = (s: Scan, k: MetricKey, r: DexaRegionKey = side) => s.regions.get(r)?.[k] ?? null
+  const details = to.event.details as ScanDetails
+  const ages = details.reference_ages
+  const group = sex === 'male' ? 'men' : sex === 'female' ? 'women' : 'people'
+
+  return (
+    <section className="card region" id={section.key}>
+      <div className="row between" style={{ marginBottom: 12 }}>
+        <div><h2 style={{ margin: 0 }}>{section.title}</h2><div className="muted small">{section.blurb}</div></div>
+        {section.sides && (
+          <div className="row" style={{ gap: 6 }}>
+            {([[section.key, 'Both'], [section.sides[0], 'Left'], [section.sides[1], 'Right']] as [DexaRegionKey, string][]).map(([k, l]) => (
+              <button key={k} className={`chip ${side === k ? 'on' : ''}`} aria-pressed={side === k} onClick={() => setSide(k)}>{l}</button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="metrics">
+        {section.metrics.map((k) => {
+          const M = METRICS[k], digits = digitsFor(section.key, k)
+          const a = val(from, k), b = val(to, k)
+          const pk = PERCENTILE[section.key]?.[k]
+          const pct = pk ? details.percentiles?.[pk] : undefined
+          return (
+            <div className="metric" key={k}>
+              <div className="muted small">{M.label}</div>
+              <div><span className="big num">{b == null ? '–' : b.toFixed(digits)}</span> <span className="muted">{M.unit}</span></div>
+              <div className="small num" style={{ minHeight: 20 }}>
+                {!same && a != null && b != null && <>{signed(b - a, digits)} <span className="muted">from {a.toFixed(digits)}</span></>}
+              </div>
+              <TrendChart label={`${section.title} ${M.label}`} unit={M.unit} color={M.color} fmt={(n) => n.toFixed(digits)}
+                fromId={from.event.id} toId={to.event.id} hoverId={hoverId} onHover={setHoverId}
+                points={scans.flatMap((s) => { const v = val(s, k); return v == null ? [] : [{ id: s.event.id, date: s.event.occurred_on, value: v }] })} />
+              {pct != null && ages && <div className="muted small">{ordinal(pct)} percentile for {group} {ages[0]}–{ages[1]}</div>}
+            </div>
+          )
+        })}
+      </div>
+
+      {section.sides && (
+        <div className="scroll" style={{ marginTop: 14 }}>
+          <table>
+            <thead><tr><th>Left and right, {fmtDate(to.event.occurred_on)}</th>{section.metrics.map((k) => <th key={k}>{METRICS[k].label}{METRICS[k].unit === '%' ? '' : ` (${METRICS[k].unit})`}</th>)}</tr></thead>
+            <tbody>
+              {section.sides.map((r, i) => (
+                <tr key={r}><td>{i ? 'Right' : 'Left'}</td>{section.metrics.map((k) => <td key={k} className="num">{val(to, k, r)?.toFixed(METRICS[k].digits) ?? '–'}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="row" style={{ marginTop: 12 }}>
+        <button className={`chip ${open === 'table' ? 'on' : ''}`} aria-expanded={open === 'table'} onClick={() => setOpen(open === 'table' ? 'none' : 'table')}>All scans</button>
+        <button className={`chip ${open === 'notes' ? 'on' : ''}`} aria-expanded={open === 'notes'} onClick={() => setOpen(open === 'notes' ? 'none' : 'notes')}>Notes{notes.length ? ` (${notes.length})` : ''}</button>
+      </div>
+      {open === 'table' && (
+        <div className="scroll" style={{ marginTop: 10 }}>
+          <table>
+            <thead><tr><th>Scan</th>{section.metrics.map((k) => <th key={k}>{METRICS[k].label}{METRICS[k].unit === '%' ? '' : ` (${METRICS[k].unit})`}</th>)}</tr></thead>
+            <tbody>
+              {[...scans].reverse().map((s) => (
+                <tr key={s.event.id} style={s === from || s === to ? { background: 'var(--wash)' } : undefined}>
+                  <td className="small">{fmtDate(s.event.occurred_on)}</td>
+                  {section.metrics.map((k) => <td key={k} className="num">{val(s, k)?.toFixed(digitsFor(section.key, k)) ?? '–'}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {open === 'notes' && <RegionNotes region={section.key} title={section.title} notes={notes} scans={scans} to={to} personId={personId} reload={reload} />}
+    </section>
+  )
+}
+
+function RegionNotes({ region, title, notes, scans, to, personId, reload }: {
+  region: SectionKey; title: string; notes: Note[]; scans: Scan[]; to: Scan; personId: string; reload: () => Promise<void>
+}) {
+  const [body, setBody] = useState('')
+  const [onScan, setOnScan] = useState(false)
+  const [err, setErr] = useState('')
+  const add = async () => {
+    const { error } = await supabase.from('notes').insert({
+      person_id: personId, dexa_region: region, event_id: onScan ? to.event.id : null,
+      noted_on: onScan ? to.event.occurred_on : today(), body: body.trim(),
+    })
+    if (error) return setErr(error.message)
+    setBody(''); setErr(''); void reload()
+  }
+  const remove = async (n: Note) => {
+    const { error } = await supabase.from('notes').delete().eq('id', n.id)
+    if (error) return setErr(error.message)
+    void reload()
+  }
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div className="row" style={{ marginBottom: 8 }}>
+        <button className={`chip ${onScan ? '' : 'on'}`} onClick={() => setOnScan(false)}>In general</button>
+        <button className={`chip ${onScan ? 'on' : ''}`} onClick={() => setOnScan(true)}>About the {fmtDate(to.event.occurred_on)} scan</button>
+      </div>
+      <textarea aria-label={`Note about ${title}`} value={body} onChange={(e) => setBody(e.target.value)} placeholder="What was going on around this scan?" />
+      <div className="row" style={{ marginTop: 8 }}><button className="primary" disabled={!body.trim()} onClick={add}>Add note</button></div>
+      {err && <div className="err">{err}</div>}
+      {notes.map((n) => {
+        const scan = scans.find((s) => s.event.id === n.event_id)
+        return (
+          <div key={n.id} style={{ padding: '8px 0', borderTop: '1px solid var(--grid)', marginTop: 8 }}>
+            <div className="row between">
+              <span className="muted small">{scan ? `On the ${fmtDate(scan.event.occurred_on)} scan` : `General · ${fmtDate(n.noted_on)}`}</span>
+              <button className="link small" onClick={() => remove(n)}>Delete</button>
+            </div>
+            <div className="pre">{n.body}</div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}

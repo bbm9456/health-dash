@@ -37,7 +37,14 @@ export interface Target {
 }
 export interface Note {
   id: string; person_id: string; measurement_id: string | null; biomarker_id: string | null
-  event_id: string | null; noted_on: string; body: string; created_at: string
+  event_id: string | null; dexa_region: string | null; noted_on: string; body: string; created_at: string
+}
+export type DexaRegionKey =
+  | 'total' | 'arms' | 'l_arm' | 'r_arm' | 'legs' | 'l_leg' | 'r_leg' | 'trunk' | 'android' | 'gynoid' | 'visceral'
+export interface DexaRegion {
+  id: string; person_id: string; event_id: string; region: DexaRegionKey
+  fat_lb: number | null; lean_lb: number | null; bone_lb: number | null; total_lb: number | null
+  fat_pct: number | null; bmd_g_cm2: number | null; volume_cm3: number | null
 }
 export interface Intervention {
   id: string; person_id: string; kind: InterventionKind; name: string; dose: string | null

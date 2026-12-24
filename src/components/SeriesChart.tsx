@@ -14,11 +14,11 @@ export interface SeriesPoint {
 export interface TargetStep { from: string; low: number | null; high: number | null }
 export interface ChartMarker { date: string; label: string }
 
-const t = (iso: string) => {
+export const t = (iso: string) => {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number)
   return Date.UTC(y, m - 1, d)
 }
-function niceTicks(min: number, max: number, n = 5) {
+export function niceTicks(min: number, max: number, n = 5) {
   const span = max - min || Math.abs(max) || 1
   const step0 = span / n
   const mag = 10 ** Math.floor(Math.log10(step0))

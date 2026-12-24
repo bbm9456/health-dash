@@ -22,6 +22,7 @@ npm run dev
 - `measurements` hold every numeric result. Each keeps the lab's own name, unit and reference range, and links to a canonical
   `biomarkers` row through `biomarker_aliases` (Labcorp/Quest names) with `unit_conversions` into one canonical unit.
 - `targets` are personal goal ranges per person and biomarker, with history. `notes` attach to a result, a biomarker series or an event.
+- `dexa_regions` hold each DEXA scan's fat, lean, bone and density per body region, hanging off the scan's `events` row.
 - `interventions` are supplements, medications and routines with start and stop dates.
 - `genetic_variants`, `documents` (original files).
 
