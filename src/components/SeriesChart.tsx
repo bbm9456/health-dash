@@ -182,7 +182,7 @@ export function SeriesChart({
         <span><i className="dot" style={{ background: 'var(--s1)' }} /> Result</span>
         <span><i className="dot" style={{ background: 'var(--critical)' }} /> Outside lab range (H/L)</span>
         <span><i className="sw" style={{ background: 'var(--ref-band)', border: '1px solid var(--grid)' }} /> Lab reference range</span>
-        {lastTarget && <span><i className="sw" style={{ background: 'var(--target-band)', borderTop: '1.5px dashed var(--good)' }} /> Your target: {lastTarget.s.low != null && lastTarget.s.high != null ? `${fmtNum(lastTarget.s.low)}–${fmtNum(lastTarget.s.high)}`
+        {lastTarget && <span><i className="sw" style={{ background: 'var(--target-band)', borderTop: '1.5px dashed var(--good)' }} /> Your range: {lastTarget.s.low != null && lastTarget.s.high != null ? `${fmtNum(lastTarget.s.low)}–${fmtNum(lastTarget.s.high)}`
           : lastTarget.s.high != null ? `under ${fmtNum(lastTarget.s.high)}` : `over ${fmtNum(lastTarget.s.low)}`}</span>}
         <span><i className="sw" style={{ background: 'var(--s4)', width: 8, height: 8, transform: 'rotate(45deg)' }} /> Has a note</span>
         {visMarkers.length > 0 && <span><i style={{ color: 'var(--s7)' }}>▼</i> Supplement or routine change</span>}

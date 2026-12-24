@@ -4,9 +4,11 @@ import { supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import type { Intervention, Measurement, Note, Target } from '../lib/types'
 import { changesOf, changeText } from '../lib/interventions'
-import { SeriesChart, outOfRange } from '../components/SeriesChart'
+import { SeriesChart } from '../components/SeriesChart'
+import { SeverityBars, StatusBadge } from '../components/StatusBadge'
+import { TargetForm } from '../components/TargetForm'
 import { Modal } from '../components/Modal'
-import { currentTarget, rangeText, statusOf, STATUS_LABEL, toSeries } from '../lib/series'
+import { assess, currentTarget, deviation, deviationText, rangeText, toSeries } from '../lib/series'
 
 export function BiomarkerDetailPage() {
   const { id } = useParams()
@@ -49,7 +51,7 @@ export function BiomarkerDetailPage() {
   if (!b) return <div className="card">Marker not found. <Link to="/biomarkers">Back to biomarkers</Link></div>
   const last = series.at(-1)
   const target = currentTarget(targets, b.id)
-  const st = last ? STATUS_LABEL[statusOf(last, target)] : null
+  const status = last ? assess(last, target) : null
   const selPt = series.find((p) => p.m.id === selected) ?? null
   const labs = [...new Set(meas.map((m) => m.lab_provider).filter(Boolean))]
 
@@ -79,7 +81,7 @@ export function BiomarkerDetailPage() {
         </div>
         <div className="row">
           <button onClick={() => setAddOpen(true)}>Add a result</button>
-          <button className="primary" onClick={() => setTargetOpen(true)}>{target ? 'Change target' : 'Set a target'}</button>
+          <button className="primary" onClick={() => setTargetOpen(true)}>{target ? 'Change your range' : 'Set your range'}</button>
         </div>
       </div>
 
@@ -90,13 +92,13 @@ export function BiomarkerDetailPage() {
           <div className="muted small">{last ? fmtDate(last.m.measured_on) : 'No results'}</div>
         </div>
         <div className="card" style={{ margin: 0 }}>
-          <div className="muted small">Your target</div>
+          <div className="muted small">Your range</div>
           <div style={{ fontSize: 20, fontWeight: 600, marginTop: 6 }}>{target ? rangeText(target.target_low, target.target_high, fmtNum) : 'Not set'}</div>
-          <div className="muted small">{target ? `${target.note ? `${target.note} · ` : ''}since ${fmtDate(target.effective_from)}` : 'Set one to track a goal'}</div>
+          <div className="muted small">{target ? `${target.note ? `${target.note} · ` : ''}since ${fmtDate(target.effective_from)}` : 'Set one to use your own limits'}</div>
         </div>
         <div className="card" style={{ margin: 0 }}>
           <div className="muted small">Status</div>
-          <div style={{ fontSize: 20, fontWeight: 600, marginTop: 6 }}>{st ? <><span style={{ color: st.color }}>{st.icon}</span> {st.text}</> : '–'}</div>
+          <div style={{ fontSize: 20, fontWeight: 600, marginTop: 6 }}>{status ? <StatusBadge a={status} big /> : '–'}</div>
           <div className="muted small">{last && (last.refLow != null || last.refHigh != null) ? `Lab range ${rangeText(last.refLow, last.refHigh, fmtNum)}${last.m.lab_provider ? ` (${last.m.lab_provider})` : ''}` : 'No lab range on the latest result'}</div>
         </div>
       </div>
@@ -149,72 +151,25 @@ export function BiomarkerDetailPage() {
           <table>
             <thead><tr><th>Date</th><th>Value</th><th>Lab range</th><th>Lab</th><th /></tr></thead>
             <tbody>
-              {[...series].reverse().map((p) => (
+              {[...series].reverse().map((p) => { const dev = deviation(p.value, p.refLow, p.refHigh); return (
                 <tr key={p.m.id} className="click" onClick={() => { setSelected(p.m.id); setNoteFor('point') }} style={p.m.id === selected ? { background: 'var(--wash)' } : undefined}>
                   <td className="num small">{fmtDate(p.m.measured_on)}</td>
-                  <td className="num"><b>{fmtNum(p.value)}</b>{outOfRange(p) ? <span className="badge" style={{ marginLeft: 6 }}><b style={{ color: 'var(--critical)' }}>▲</b>{p.refHigh != null && p.value > p.refHigh ? 'High' : 'Low'}</span> : null}
+                  <td className="num"><b>{fmtNum(p.value)}</b>{dev.side && <span className="badge" style={{ marginLeft: 6 }}><SeverityBars level={dev.level} />{deviationText(dev)}</span>}
                     {p.converted && <div className="muted small">{fmtNum(p.m.value)} {p.m.unit}</div>}</td>
                   <td className="num small muted">{rangeText(p.refLow, p.refHigh, fmtNum) || p.m.ref_text || ''}</td>
                   <td className="small muted">{p.m.lab_provider}<div>{p.m.raw_name}</div></td>
                   <td><button className="link small danger" onClick={(e) => { e.stopPropagation(); void delMeas(p.m) }}>Delete</button></td>
                 </tr>
-              ))}
+              ) })}
             </tbody>
           </table>
           {meas.length > series.length && <p className="muted small">{meas.length - series.length} result(s) are not charted because they are not numeric or use a unit that can't be converted.</p>}
         </div>
       </div>
 
-      {targetOpen && <TargetForm biomarkerId={b.id} unit={b.canonical_unit} current={target} history={targets} onClose={() => setTargetOpen(false)} onSaved={load} />}
+      {targetOpen && <TargetForm biomarkerId={b.id} name={b.short_name ?? b.name} unit={b.canonical_unit} current={target} history={targets} onClose={() => setTargetOpen(false)} onSaved={load} />}
       {addOpen && <ResultForm biomarkerId={b.id} name={b.name} unit={b.canonical_unit} onClose={() => setAddOpen(false)} onSaved={load} />}
     </div>
-  )
-}
-
-function TargetForm({ biomarkerId, unit, current, history, onClose, onSaved }: {
-  biomarkerId: string; unit: string | null; current: Target | null; history: Target[]; onClose: () => void; onSaved: () => void
-}) {
-  const { person } = useApp()
-  const [low, setLow] = useState(current?.target_low?.toString() ?? '')
-  const [high, setHigh] = useState(current?.target_high?.toString() ?? '')
-  const [from, setFrom] = useState(today())
-  const [note, setNote] = useState('')
-  const [err, setErr] = useState('')
-  const save = async () => {
-    if (!person) return
-    if (low === '' && high === '') return setErr('Enter a minimum, a maximum, or both.')
-    if (low !== '' && high !== '' && Number(low) > Number(high)) return setErr('The minimum is above the maximum.')
-    const { error } = await supabase.from('targets').insert({
-      person_id: person.id, biomarker_id: biomarkerId, target_low: low === '' ? null : Number(low),
-      target_high: high === '' ? null : Number(high), effective_from: from, note: note || null,
-    })
-    if (error) return setErr(error.message)
-    onSaved(); onClose()
-  }
-  const remove = async (t: Target) => { await supabase.from('targets').delete().eq('id', t.id); onSaved() }
-  return (
-    <Modal title="Your target range" onClose={onClose}>
-      <p className="muted small">This is your own goal, separate from the lab's reference range. Leave one side blank for "under" or "over" targets.</p>
-      <div className="grid3">
-        <div className="field"><label>At least {unit ? `(${unit})` : ''}</label><input type="number" step="any" value={low} onChange={(e) => setLow(e.target.value)} /></div>
-        <div className="field"><label>At most {unit ? `(${unit})` : ''}</label><input type="number" step="any" value={high} onChange={(e) => setHigh(e.target.value)} /></div>
-        <div className="field"><label>Starting</label><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></div>
-      </div>
-      <div className="field"><label>Note (optional)</label><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Agreed with Dr. Patel" /></div>
-      {err && <div className="err">{err}</div>}
-      <div className="row" style={{ justifyContent: 'flex-end' }}><button onClick={onClose}>Cancel</button><button className="primary" onClick={save}>Save target</button></div>
-      {history.length > 0 && (
-        <div style={{ marginTop: 14 }}>
-          <h3>Target history</h3>
-          {history.map((t) => (
-            <div key={t.id} className="row between small" style={{ padding: '4px 0' }}>
-              <span>{rangeText(t.target_low, t.target_high, fmtNum)} from {fmtDate(t.effective_from)}{t.note ? ` · ${t.note}` : ''}</span>
-              <button className="link danger" onClick={() => remove(t)}>Remove</button>
-            </div>
-          ))}
-        </div>
-      )}
-    </Modal>
   )
 }
 

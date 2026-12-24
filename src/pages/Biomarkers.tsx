@@ -1,10 +1,37 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, useApp } from '../lib/app'
-import { CATEGORY_LABELS, type Measurement, type Target } from '../lib/types'
+import { CATEGORY_LABELS, type Biomarker, type Measurement, type Target } from '../lib/types'
 import { Sparkline } from '../components/SeriesChart'
-import { currentTarget, rangeText, statusOf, STATUS_LABEL, toSeries } from '../lib/series'
+import { StatusBadge } from '../components/StatusBadge'
+import { TargetForm } from '../components/TargetForm'
+import { assess, currentTarget, needsAttention, pctChange, rangeText, toSeries, type Assessment, type Pt } from '../lib/series'
+
+interface Row { b: Biomarker; series: Pt[]; last: Pt; delta: number | null; pct: number | null; target: Target | null; status: Assessment }
+type SortKey = 'change' | 'status' | 'date'
+const SORT_KEYS: SortKey[] = ['change', 'status', 'date']
+const SORT_LABEL: Record<SortKey, [desc: string, asc: string]> = {
+  change: ['Biggest change', 'Smallest change'],
+  status: ['Furthest outside range', 'In range first'],
+  date: ['Newest test', 'Oldest test'],
+}
+
+/** Null means "nothing to compare", and always sorts last whichever way the list runs. */
+const sortValue: Record<SortKey, (r: Row) => number | string | null> = {
+  change: (r) => (r.delta === 0 ? 0 : r.pct == null ? null : Math.abs(r.pct)),
+  status: (r) => (r.status.status === 'none' ? null : r.status.side ? 1 + r.status.level * 1000 + Math.min(r.status.excess, 999) : 0),
+  date: (r) => r.last.m.measured_on,
+}
+function sortRows(rows: Row[], key: SortKey, asc: boolean) {
+  const val = sortValue[key]
+  return [...rows].sort((x, y) => {
+    const a = val(x), c = val(y)
+    if (a == null || c == null) return a === c ? 0 : a == null ? 1 : -1
+    return (a < c ? -1 : a > c ? 1 : 0) * (asc ? 1 : -1)
+  })
+}
+const catOf = (b: Biomarker) => (b.household_id ? 'custom' : b.category)
 
 export function BiomarkersPage() {
   const { person, biomarkers, conversions } = useApp()
@@ -15,6 +42,17 @@ export function BiomarkersPage() {
   const [only, setOnly] = useState<'all' | 'attention'>('all')
   const [loaded, setLoaded] = useState(false)
 
+  const [rangeFor, setRangeFor] = useState<Biomarker | null>(null)
+  // Kept in the address so going into a marker and back doesn't lose the order.
+  const [params, setParams] = useSearchParams()
+  const sortKey = SORT_KEYS.find((k) => k === params.get('sort')) ?? null
+  const asc = params.get('dir') === 'asc'
+  const setSort = (key: SortKey | null, up = false) => setParams((p) => {
+    p.delete('sort'); p.delete('dir')
+    if (key) { p.set('sort', key); if (up) p.set('dir', 'asc') }
+    return p
+  }, { replace: true })
+
   useEffect(() => {
     if (!person) return
     setLoaded(false)
@@ -23,16 +61,25 @@ export function BiomarkersPage() {
       supabase.from('targets').select('*').eq('person_id', person.id),
     ]).then(([m, t]) => { setMeas(m); setTargets((t.data ?? []) as Target[]); setLoaded(true) })
   }, [person])
+  const reloadTargets = useCallback(async () => {
+    if (!person) return
+    const { data } = await supabase.from('targets').select('*').eq('person_id', person.id)
+    if (data) setTargets(data as Target[])
+  }, [person])
 
   const rows = useMemo(() => {
     const by = new Map<string, Measurement[]>()
     for (const m of meas) if (m.biomarker_id) by.set(m.biomarker_id, [...(by.get(m.biomarker_id) ?? []), m])
-    return biomarkers.filter((b) => by.has(b.id)).map((b) => {
+    return biomarkers.filter((b) => by.has(b.id)).flatMap((b): Row[] => {
       const series = toSeries(by.get(b.id)!, b, conversions)
       const last = series.at(-1), prev = series.at(-2)
+      if (!last) return []
       const target = currentTarget(targets, b.id)
-      return { b, series, last, prev, target, status: last ? statusOf(last, target) : 'none' as const, count: by.get(b.id)!.length }
-    }).filter((r) => r.last)
+      return [{
+        b, series, last, target, delta: prev ? last.value - prev.value : null,
+        pct: pctChange(last.value, prev?.value), status: assess(last, target),
+      }]
+    })
   }, [meas, targets, biomarkers, conversions])
 
   const unmatched = useMemo(() => {
@@ -42,9 +89,18 @@ export function BiomarkersPage() {
   }, [meas])
 
   const shown = rows.filter((r) => (!q || `${r.b.name} ${r.b.short_name}`.toLowerCase().includes(q.toLowerCase()))
-    && (only === 'all' || r.status === 'off_target' || r.status === 'out_of_range'))
-  const cats = [...new Set(shown.map((r) => r.b.household_id ? 'custom' : r.b.category))]
-  const attention = rows.filter((r) => r.status === 'off_target' || r.status === 'out_of_range').length
+    && (only === 'all' || needsAttention(r.status)))
+  const groups: { key: string; title: string; rows: Row[] }[] = sortKey
+    ? [{ key: 'sorted', title: SORT_LABEL[sortKey][asc ? 1 : 0], rows: sortRows(shown, sortKey, asc) }]
+    : [...new Set(shown.map((r) => catOf(r.b)))].map((c) => ({ key: c, title: CATEGORY_LABELS[c] ?? c, rows: shown.filter((r) => catOf(r.b) === c) }))
+  const sortHead = (key: SortKey, label: string) => (
+    <th aria-sort={sortKey === key ? (asc ? 'ascending' : 'descending') : undefined}>
+      <button className="sorthead" onClick={() => setSort(key, sortKey === key && !asc)}>
+        {label} <span aria-hidden="true">{sortKey === key ? (asc ? '↑' : '↓') : '↕'}</span>
+      </button>
+    </th>
+  )
+  const attention = rows.filter((r) => needsAttention(r.status)).length
 
   if (!person) return null
   return (
@@ -61,34 +117,44 @@ export function BiomarkersPage() {
             <input style={{ maxWidth: 260 }} placeholder="Search markers" value={q} onChange={(e) => setQ(e.target.value)} />
             <button className={`chip ${only === 'all' ? 'on' : ''}`} onClick={() => setOnly('all')}>All {rows.length}</button>
             <button className={`chip ${only === 'attention' ? 'on' : ''}`} onClick={() => setOnly('attention')}>Needs attention {attention}</button>
+            <select aria-label="Sort markers" style={{ width: 'auto', marginLeft: 'auto' }} value={sortKey ? `${sortKey}:${asc ? 'asc' : 'desc'}` : ''}
+              onChange={(e) => { const [k, d] = e.target.value.split(':'); setSort((k || null) as SortKey | null, d === 'asc') }}>
+              <option value="">Grouped by type</option>
+              {SORT_KEYS.flatMap((k) => (['desc', 'asc'] as const).map((d, i) => <option key={k + d} value={`${k}:${d}`}>{SORT_LABEL[k][i]}</option>))}
+            </select>
           </div>
-          {cats.map((c) => (
-            <div className="card" key={c}>
-              <h2>{CATEGORY_LABELS[c] ?? c}</h2>
-              <table>
-                <thead><tr><th>Marker</th><th>Latest</th><th>Change</th><th>Trend</th><th>Target or lab range</th><th>Status</th><th>Last tested</th></tr></thead>
+          {groups.map((g) => (
+            <div className="card" key={g.key}>
+              <h2>{g.title}</h2>
+              <div className="scroll"><table className="stack">
+                <thead><tr><th>Marker</th><th>Latest</th>{sortHead('change', 'Change')}<th>Trend</th><th>Range</th>{sortHead('status', 'Status')}{sortHead('date', 'Last tested')}</tr></thead>
                 <tbody>
-                  {shown.filter((r) => (r.b.household_id ? 'custom' : r.b.category) === c).map(({ b, series, last, prev, target, status }) => {
-                    const st = STATUS_LABEL[status]
-                    const delta = prev ? last!.value - prev.value : null
+                  {g.rows.map(({ b, series, last, delta, pct, target, status }) => {
+                    const labRange = rangeText(last.refLow, last.refHigh, fmtNum)
+                    const sub = [b.short_name && b.short_name !== b.name ? b.name : '', sortKey ? CATEGORY_LABELS[catOf(b)] ?? catOf(b) : ''].filter(Boolean).join(' · ')
                     return (
                       <tr key={b.id} className="click" onClick={() => nav(`/biomarkers/${b.id}`)}>
-                        <td><Link to={`/biomarkers/${b.id}`} onClick={(e) => e.stopPropagation()}><b>{b.short_name ?? b.name}</b></Link>{b.short_name && b.short_name !== b.name ? <div className="muted small">{b.name}</div> : null}</td>
-                        <td className="num"><b>{fmtNum(last!.value)}</b> <span className="muted small">{b.canonical_unit}</span></td>
-                        <td className="num muted small">{delta == null ? '' : `${delta > 0 ? '+' : ''}${fmtNum(delta)}`}</td>
+                        <td><Link to={`/biomarkers/${b.id}`} onClick={(e) => e.stopPropagation()}><b>{b.short_name ?? b.name}</b></Link>{sub && <div className="muted small">{sub}</div>}</td>
+                        <td className="num"><b>{fmtNum(last.value)}</b> <span className="muted small">{b.canonical_unit}</span></td>
+                        <td className="num muted small">{delta == null ? '' : delta === 0 ? 'No change' : <>
+                          {delta > 0 ? '+' : ''}{fmtNum(delta)}{pct != null && <div>{pct > 0 ? '+' : ''}{Math.abs(pct) < 10 ? +pct.toFixed(1) : pct.toFixed(0)}%</div>}</>}</td>
                         <td><Sparkline values={series.map((p) => p.value)} low={target?.target_low} high={target?.target_high} /></td>
-                        <td className="num small">{target
-                          ? <>Target {rangeText(target.target_low, target.target_high, fmtNum)}</>
-                          : <span className="muted">{rangeText(last!.refLow, last!.refHigh, fmtNum) || 'No range'}</span>}</td>
-                        <td><span className="badge"><b style={{ color: st.color }}>{st.icon}</b>{st.text}</span></td>
-                        <td className="muted small num">{fmtDate(last!.m.measured_on)}</td>
+                        <td className="num small">
+                          {target && <div>Yours {rangeText(target.target_low, target.target_high, fmtNum)}</div>}
+                          <div className="muted">{labRange ? `Lab ${labRange}` : 'No lab range'}</div>
+                          <button className="link small" aria-label={`${target ? 'Edit' : 'Set'} your range for ${b.short_name ?? b.name}`}
+                            onClick={(e) => { e.stopPropagation(); setRangeFor(b) }}>{target ? 'Edit your range' : 'Set your range'}</button>
+                        </td>
+                        <td><StatusBadge a={status} /></td>
+                        <td className="muted small num">{fmtDate(last.m.measured_on)}</td>
                       </tr>
                     )
                   })}
                 </tbody>
-              </table>
+              </table></div>
             </div>
           ))}
+          <p className="muted small">Slightly, moderately and far describe distance outside the range: under 15%, 15 to 50%, and over 50% of the limit or of the range's width, whichever shows the bigger gap. They are not a medical judgement.</p>
           {unmatched.length > 0 && (
             <div className="card">
               <h2>Not matched to a marker yet</h2>
@@ -98,6 +164,8 @@ export function BiomarkersPage() {
           )}
         </>
       )}
+      {rangeFor && <TargetForm biomarkerId={rangeFor.id} name={rangeFor.short_name ?? rangeFor.name} unit={rangeFor.canonical_unit} current={currentTarget(targets, rangeFor.id)}
+        history={targets.filter((t) => t.biomarker_id === rangeFor.id)} onClose={() => setRangeFor(null)} onSaved={reloadTargets} />}
     </div>
   )
 }
