@@ -9,6 +9,7 @@ import { TimelinePage } from './pages/Timeline'
 import { BiomarkersPage } from './pages/Biomarkers'
 import { BiomarkerDetailPage } from './pages/BiomarkerDetail'
 import { BodyScansPage } from './pages/BodyScans'
+import { SupplementsPage } from './pages/Supplements'
 import { ImportPage } from './pages/Import'
 import { FamilyPage } from './pages/Family'
 import { ProvidersPage } from './pages/Providers'
@@ -50,6 +51,7 @@ function Shell() {
         {nav('/', 'Timeline')}
         {nav('/biomarkers', 'Biomarkers')}
         {nav('/body', 'Body scans')}
+        {nav('/supplements', 'Supplements')}
         {nav('/genetics', 'Genetics')}
         {nav('/import', 'Import')}
         <div className="spacer" />
@@ -64,6 +66,7 @@ function Shell() {
           <Route path="/biomarkers" element={<BiomarkersPage />} />
           <Route path="/biomarkers/:id" element={<BiomarkerDetailPage />} />
           <Route path="/body" element={<BodyScansPage />} />
+          <Route path="/supplements" element={<SupplementsPage />} />
           <Route path="/genetics" element={<GeneticsPage />} />
           <Route path="/import" element={<ImportPage />} />
           <Route path="/providers" element={<ProvidersPage />} />

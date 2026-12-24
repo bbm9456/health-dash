@@ -5,13 +5,16 @@ import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import { EVENT_LABELS, KIND_LABELS, type HealthEvent, type Intervention, type Measurement } from '../lib/types'
 import { LANES, TimelineChart, laneFor } from '../components/TimelineChart'
 import { EventForm, InterventionForm } from '../components/Forms'
+import { StartForm } from '../components/SupplementForms'
+import { changesOf, changeReason, changeSummary, changeText, doseText, isMed, scheduleSteps, type Change } from '../lib/interventions'
 
 const RANGES = [{ k: '1y', label: '1 year', y: 1 }, { k: '3y', label: '3 years', y: 3 }, { k: '5y', label: '5 years', y: 5 }, { k: 'all', label: 'All', y: 0 }]
 const shift = (iso: string, years: number) => { const d = new Date(iso); d.setFullYear(d.getFullYear() - years); return d.toISOString().slice(0, 10) }
 
 type FeedItem = { date: string; key: string } & (
   | { kind: 'event'; e: HealthEvent }
-  | { kind: 'start' | 'stop'; i: Intervention })
+  | { kind: 'change'; c: Change }
+  | { kind: 'schedule'; changes: Change[] })
 
 export function TimelinePage() {
   const { person, practitioners, facilities, biomarkerById } = useApp()
@@ -23,6 +26,9 @@ export function TimelinePage() {
   const [pracId, setPracId] = useState('')
   const [editEvent, setEditEvent] = useState<HealthEvent | null | 'new'>(null)
   const [editInt, setEditInt] = useState<Intervention | null | 'new'>(null)
+  const [stepDate, setStepDate] = useState<string | null>(null)
+  const [openDays, setOpenDays] = useState<Set<string>>(new Set())
+  const [addMed, setAddMed] = useState(false)
   const [loaded, setLoaded] = useState(false)
 
   const load = useCallback(async () => {
@@ -59,15 +65,24 @@ export function TimelinePage() {
       if (pracId && e.practitioner_id !== pracId) continue
       items.push({ kind: 'event', e, date: e.occurred_on, key: e.id })
     }
-    for (const i of interventions) {
-      const isMed = i.kind === 'supplement' || i.kind === 'medication'
-      if (lane !== 'all' && !((lane === 'meds' && isMed) || (lane === 'routines' && !isMed))) continue
+    const meds = new Map<string, Change[]>() // several on one day are shown as one line until opened
+    for (const c of changesOf(interventions)) {
+      const i = c.item
+      const med = isMed(i)
+      if (lane !== 'all' && !((lane === 'meds' && med) || (lane === 'routines' && !med))) continue
       if (pracId && i.practitioner_id !== pracId) continue
-      items.push({ kind: 'start', i, date: i.started_on, key: `${i.id}-a` })
-      if (i.stopped_on) items.push({ kind: 'stop', i, date: i.stopped_on, key: `${i.id}-b` })
+      if (med) meds.set(c.date, [...(meds.get(c.date) ?? []), c])
+      else items.push({ kind: 'change', c, date: c.date, key: c.key })
+    }
+    for (const [date, changes] of meds) {
+      items.push(changes.length > 1 ? { kind: 'schedule', changes, date, key: `meds-${date}` } : { kind: 'change', c: changes[0], date, key: changes[0].key })
     }
     return items.filter((x) => x.date >= from).sort((a, b) => b.date.localeCompare(a.date))
   }, [events, interventions, lane, pracId, from])
+
+  const steps = useMemo(() => scheduleSteps(interventions.filter(isMed)), [interventions])
+  const step = steps.find((s) => s.date === stepDate)
+  const toggleDay = (d: string) => setOpenDays((s) => { const n = new Set(s); if (!n.delete(d)) n.add(d); return n })
 
   if (!person) return null
   const empty = loaded && events.length === 0 && interventions.length === 0
@@ -77,7 +92,8 @@ export function TimelinePage() {
       <div className="row between" style={{ marginBottom: 14 }}>
         <div><h1>{person.display_name}'s timeline</h1><div className="muted">Everything from every doctor, lab and scan in one place.</div></div>
         <div className="row">
-          <button onClick={() => setEditInt('new')}>Add supplement or routine</button>
+          <button onClick={() => setAddMed(true)}>Add supplement</button>
+          <button onClick={() => setEditInt('new')}>Add routine</button>
           <button className="primary" onClick={() => setEditEvent('new')}>Add event</button>
         </div>
       </div>
@@ -93,8 +109,23 @@ export function TimelinePage() {
             <div className="row" style={{ marginBottom: 10 }}>
               {RANGES.map((r) => <button key={r.k} className={`chip ${range === r.k ? 'on' : ''}`} onClick={() => setRange(r.k)}>{r.label}</button>)}
             </div>
-            <TimelineChart events={events} interventions={interventions} from={from} to={toPadded}
+            <TimelineChart events={events} interventions={interventions} steps={steps} stepDate={stepDate} onStep={setStepDate} from={from} to={toPadded}
               onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} />
+            {step && (
+              <div className="step">
+                <div className="row between">
+                  <h3 style={{ margin: 0 }}>Supplements & meds, {fmtDate(step.date)} to {step.until ? fmtDate(step.until) : 'now'}</h3>
+                  <button className="link small" onClick={() => setStepDate(null)}>Close</button>
+                </div>
+                <div className="grid2" style={{ marginTop: 8 }}>
+                  <div><div className="muted small">Changed on {fmtDate(step.date)}</div>
+                    {step.changes.map((c) => <div className="small" key={c.key}>{changeText(c)}</div>)}</div>
+                  <div><div className="muted small">Taking after that ({step.active.length})</div>
+                    {step.active.map((i) => <div className="small" key={i.id}>{i.name} <span className="muted">{doseText(i)}</span></div>)}</div>
+                </div>
+                <Link className="small" to="/supplements">Open supplements</Link>
+              </div>
+            )}
           </div>
 
           <div className="card">
@@ -111,7 +142,22 @@ export function TimelinePage() {
               </select>
             </div>
             {feed.length === 0 && <p className="muted">Nothing matches in this period.</p>}
-            {feed.map((x) => x.kind === 'event' ? (
+            {feed.map((x) => x.kind === 'schedule' ? (
+              <div className="feed-item" key={x.key}>
+                <div className="muted small num">{fmtDate(x.date)}</div>
+                <div>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span className="badge"><i className="dot" style={{ background: 'var(--s6)' }} />Supplements & meds</span>
+                    <b>{changeSummary(x.changes)}</b>
+                    <button className="link small" aria-expanded={openDays.has(x.date)} onClick={() => toggleDay(x.date)}>{openDays.has(x.date) ? 'Hide list' : 'Show list'}</button>
+                  </div>
+                  {openDays.has(x.date) && x.changes.map((c) => (
+                    <div className="small" style={{ marginTop: 4 }} key={c.key}>{changeText(c)} <button className="link small" onClick={() => setEditInt(c.item)}>Edit</button>
+                      {changeReason(c) && <span className="muted"> {changeReason(c)}</span>}</div>
+                  ))}
+                </div>
+              </div>
+            ) : x.kind === 'event' ? (
               <div className="feed-item" key={x.key}>
                 <div className="muted small num">{fmtDate(x.date)}</div>
                 <div>
@@ -143,12 +189,11 @@ export function TimelinePage() {
                 <div className="muted small num">{fmtDate(x.date)}</div>
                 <div>
                   <div className="row" style={{ gap: 8 }}>
-                    <span className="badge"><i className="dot" style={{ background: x.i.kind === 'supplement' || x.i.kind === 'medication' ? 'var(--s6)' : 'var(--s7)' }} />{KIND_LABELS[x.i.kind]}</span>
-                    <b>{x.kind === 'start' ? 'Started' : 'Stopped'} {x.i.name}</b>
-                    <span className="muted small">{[x.i.dose, x.i.frequency].filter(Boolean).join(', ')}</span>
-                    <button className="link small" onClick={() => setEditInt(x.i)}>Edit</button>
+                    <span className="badge"><i className="dot" style={{ background: isMed(x.c.item) ? 'var(--s6)' : 'var(--s7)' }} />{KIND_LABELS[x.c.item.kind]}</span>
+                    <b>{changeText(x.c)}</b>
+                    <button className="link small" onClick={() => setEditInt(x.c.item)}>Edit</button>
                   </div>
-                  {x.kind === 'start' && x.i.reason && <div className="small muted">{x.i.reason}</div>}
+                  {changeReason(x.c) && <div className="small muted">{changeReason(x.c)}</div>}
                 </div>
               </div>
             ))}
@@ -156,6 +201,7 @@ export function TimelinePage() {
         </>
       )}
       {editEvent && <EventForm event={editEvent === 'new' ? null : editEvent} onClose={() => setEditEvent(null)} onSaved={load} />}
+      {addMed && <StartForm onClose={() => setAddMed(false)} onSaved={load} />}
       {editInt && <InterventionForm item={editInt === 'new' ? null : editInt} onClose={() => setEditInt(null)} onSaved={load} />}
     </div>
   )

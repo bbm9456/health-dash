@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fmtDate, today } from '../lib/app'
+import { changeSummary, doseText, groupPeriods, isMed, isOngoing, type ScheduleStep } from '../lib/interventions'
 import { EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention } from '../lib/types'
 
 export const LANES: { key: string; label: string; color: string; types: EventType[] }[] = [
@@ -10,19 +11,22 @@ export const LANES: { key: string; label: string; color: string; types: EventTyp
   { key: 'dx', label: 'Diagnoses & procedures', color: 'var(--s5)', types: ['procedure', 'diagnosis', 'vaccination', 'hospitalization', 'genetic_test', 'other'] },
 ]
 export const laneFor = (t: EventType) => LANES.find((l) => l.types.includes(t)) ?? LANES[4]
-const MEDS = ['supplement', 'medication']
+
+const UNKNOWN_W = 18 // stopped, but the date isn't known: a short dashed stub at the start
 
 const ms = (iso: string) => {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number)
   return Date.UTC(y, m - 1, d)
 }
 
-export function TimelineChart({ events, interventions, from, to, onEvent, onIntervention }: {
+export function TimelineChart({ events, interventions, steps, stepDate, onStep, from, to, onEvent, onIntervention }: {
   events: HealthEvent[]; interventions: Intervention[]; from: string; to: string
+  steps: ScheduleStep[]; stepDate: string | null; onStep: (date: string | null) => void
   onEvent: (e: HealthEvent) => void; onIntervention: (i: Intervention) => void
 }) {
   const wrap = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(900)
+  const [medsOpen, setMedsOpen] = useState(false)
   const [tip, setTip] = useState<{ x: number; y: number; title: string; sub: string } | null>(null)
   useLayoutEffect(() => {
     if (!wrap.current) return
@@ -36,15 +40,16 @@ export function TimelineChart({ events, interventions, from, to, onEvent, onInte
   const X = (v: number) => L + ((Math.min(x1, Math.max(x0, v)) - x0) / (x1 - x0 || 1)) * (w - L - R)
 
   const layout = useMemo(() => {
-    const inRange = (i: Intervention) => ms(i.started_on) <= x1 && ms(i.stopped_on ?? today()) >= x0
-    const meds = interventions.filter((i) => MEDS.includes(i.kind) && inRange(i)).sort((a, b) => a.started_on.localeCompare(b.started_on))
-    const routines = interventions.filter((i) => !MEDS.includes(i.kind) && inRange(i)).sort((a, b) => a.started_on.localeCompare(b.started_on))
+    const inRange = (i: Intervention) => ms(i.started_on) <= x1 && ms(i.stop_date_unknown ? i.started_on : i.stopped_on ?? today()) >= x0
+    const shown = interventions.filter(inRange)
+    const meds = groupPeriods(shown.filter(isMed))
+    const routines = groupPeriods(shown.filter((i) => !isMed(i)))
     let y = 26
     const lanes = LANES.map((l) => { const o = { ...l, y }; y += laneH; return o })
-    const medsY = y + 8; y = medsY + Math.max(1, meds.length) * barH + 6
+    const medsY = y + 8; y = medsY + laneH + (medsOpen ? meds.length * barH : 0) + 6
     const routY = y + 8; y = routY + Math.max(1, routines.length) * barH + 6
     return { lanes, meds, routines, medsY, routY, height: y + 6 }
-  }, [interventions, x0, x1])
+  }, [interventions, x0, x1, medsOpen])
 
   const ticks = useMemo(() => {
     const out: { x: number; label: string }[] = []
@@ -68,24 +73,82 @@ export function TimelineChart({ events, interventions, from, to, onEvent, onInte
     const r = wrap.current!.getBoundingClientRect()
     setTip({ x: Math.min(ev.clientX - r.left + 12, w - 240), y: ev.clientY - r.top + 12, title, sub })
   }
-  const bars = (list: Intervention[], top: number, color: string) => list.map((i, k) => {
-    const a = X(ms(i.started_on)), b = X(ms(i.stopped_on ?? today()))
+  const bars = (rows: Intervention[][], top: number, color: string) => rows.map((row, k) => row.map((i, n) => {
+    const a = X(ms(i.started_on))
+    const b = i.stop_date_unknown ? a + UNKNOWN_W : X(ms(i.stopped_on ?? today())) - (row[n + 1]?.started_on === i.stopped_on ? 2 : 0)
     const y = top + k * barH
-    const ongoing = !i.stopped_on
+    const ongoing = isOngoing(i)
+    const last = n === row.length - 1
+    const rowStart = X(ms(row[0].started_on))
     const label = `${i.name}${i.dose ? ` ${i.dose}` : ''}`
     const wide = Math.max(6, b - a)
     return (
       <g key={i.id} style={{ cursor: 'pointer' }} onClick={() => onIntervention(i)}
-        onMouseMove={(e) => show(e, label, `${KIND_LABELS[i.kind]} · ${fmtDate(i.started_on)} to ${ongoing ? 'now' : fmtDate(i.stopped_on)}`)}
+        onMouseMove={(e) => show(e, label, `${KIND_LABELS[i.kind]} · ${fmtDate(i.started_on)} to ${ongoing ? 'now' : i.stop_date_unknown ? 'an unknown date' : fmtDate(i.stopped_on)}`)}
         onMouseLeave={() => setTip(null)}>
-        <rect x={a} y={y + 3} width={wide} height={barH - 6} rx="4" fill={color} opacity={ongoing ? 0.9 : 0.5} />
+        <rect x={a} y={y + 3} width={wide} height={barH - 6} rx="4" fill={color}
+          fillOpacity={i.stop_date_unknown ? 0.2 : ongoing ? 0.9 : 0.5} stroke={i.stop_date_unknown ? color : 'none'} strokeDasharray="3 3" />
         {(() => {
           const tw = label.length * 6.4
           const inside = wide > tw + 12
+          if (!inside && !last) return null
           const rightRoom = a + wide + 6 + tw < w - R
-          return <text x={inside ? a + 6 : rightRoom ? a + wide + 6 : a - 6} y={y + barH / 2 + 4} fontSize="11"
+          return <text x={inside ? a + 6 : rightRoom ? a + wide + 6 : rowStart - 6} y={y + barH / 2 + 4} fontSize="11"
             textAnchor={inside || rightRoom ? 'start' : 'end'} fill={inside ? '#fff' : 'var(--ink)'}>{label}</text>
         })()}
+      </g>
+    )
+  }))
+
+  const medsMid = layout.medsY + laneH / 2
+  const inView = (iso: string) => ms(iso) >= x0 && ms(iso) <= x1
+  // One line for the whole schedule: a dot wherever anything changed, joined while anything was being taken.
+  const scheduleLine = (
+    <g>
+      {steps.map((s) => {
+        const a = X(ms(s.date)), b = X(ms(s.until ?? today()))
+        if (!s.active.length || b <= a) return null
+        const text = `Taking ${s.active.length} since ${fmtDate(s.date)}`
+        return (
+          <g key={s.date} style={{ cursor: 'pointer' }} onClick={() => onStep(s.date === stepDate ? null : s.date)}
+            onMouseMove={(e) => show(e, text, 'Click to see the list')} onMouseLeave={() => setTip(null)}>
+            <line x1={a} x2={b} y1={medsMid} y2={medsMid} stroke="var(--s6)" strokeWidth={s.date === stepDate ? 5 : 3} />
+            <rect x={a} y={medsMid - 10} width={b - a} height={20} fill="transparent" />
+          </g>
+        )
+      })}
+      {steps.filter((s) => s.unclear && !s.active.length && inView(s.date)).map((s) => (
+        <line key={s.date} x1={X(ms(s.date))} x2={X(ms(s.date)) + UNKNOWN_W + 8} y1={medsMid} y2={medsMid} stroke="var(--s6)" strokeWidth="2" strokeDasharray="3 3" />
+      ))}
+      {steps.filter((s) => inView(s.date)).map((s) => (
+        <circle key={s.date} cx={X(ms(s.date))} cy={medsMid} r={s.date === stepDate ? 8 : 6} fill="var(--s6)" stroke="var(--surface)" strokeWidth="2"
+          role="button" tabIndex={0} aria-label={`Schedule change ${fmtDate(s.date)}: ${changeSummary(s.changes)}`} style={{ cursor: 'pointer' }}
+          onClick={() => onStep(s.date === stepDate ? null : s.date)} onKeyDown={(e) => { if (e.key === 'Enter') onStep(s.date === stepDate ? null : s.date) }}
+          onMouseMove={(e) => show(e, fmtDate(s.date), changeSummary(s.changes))} onMouseLeave={() => setTip(null)} />
+      ))}
+    </g>
+  )
+  // The same dots and lines for each supplement, shown when the lane is opened. A hollow dot is a stop.
+  const medRows = layout.meds.map((row, k) => {
+    const y = layout.medsY + laneH + k * barH + barH / 2
+    const name = row[0].name
+    return (
+      <g key={row[0].id}>
+        <text x={22} y={y + 4} fontSize="11" fill="var(--ink-2)">{name.length > 24 ? `${name.slice(0, 23)}…` : name}<title>{name}</title></text>
+        {row.map((i, n) => {
+          const a = X(ms(i.started_on)), b = i.stop_date_unknown ? a + UNKNOWN_W : X(ms(i.stopped_on ?? today()))
+          const stopped = !!i.stopped_on && row[n + 1]?.started_on !== i.stopped_on
+          const end = isOngoing(i) ? 'now' : i.stop_date_unknown ? 'an unknown date' : fmtDate(i.stopped_on)
+          return (
+            <g key={i.id} style={{ cursor: 'pointer' }} onClick={() => onIntervention(i)}
+              onMouseMove={(e) => show(e, `${name} ${doseText(i)}`, `${fmtDate(i.started_on)} to ${end}`)} onMouseLeave={() => setTip(null)}>
+              <rect x={a - 5} y={y - barH / 2} width={b - a + 10} height={barH} fill="transparent" />
+              <line x1={a} x2={b} y1={y} y2={y} stroke="var(--s6)" strokeWidth="2" strokeDasharray={i.stop_date_unknown ? '3 3' : undefined} />
+              {stopped && inView(i.stopped_on!) && <circle cx={b} cy={y} r="4" fill="var(--surface)" stroke="var(--s6)" strokeWidth="2" />}
+              {inView(i.started_on) && <circle cx={a} cy={y} r="4.5" fill="var(--s6)" />}
+            </g>
+          )
+        })}
       </g>
     )
   })
@@ -106,15 +169,20 @@ export function TimelineChart({ events, interventions, from, to, onEvent, onInte
             <text x={22} y={l.y + laneH / 2 + 4} fontSize="12" fill="var(--ink)">{l.label}</text>
           </g>
         ))}
-        <circle cx={10} cy={layout.medsY + 11} r="4" fill="var(--s6)" />
-        <text x={22} y={layout.medsY + 15} fontSize="12" fill="var(--ink)">Supplements & meds</text>
+        <g role="button" tabIndex={0} aria-expanded={medsOpen} aria-label="Supplements & meds list" style={{ cursor: 'pointer' }}
+          onMouseDown={(e) => e.preventDefault()} onClick={() => setMedsOpen(!medsOpen)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setMedsOpen(!medsOpen) } }}>
+          <rect x={0} y={layout.medsY} width={L - 8} height={laneH} fill="transparent" />
+          <circle cx={10} cy={medsMid} r="4" fill="var(--s6)" />
+          <text x={22} y={medsMid + 4} fontSize="12" fill="var(--ink)">Supplements & meds {medsOpen ? '▾' : '▸'}</text>
+        </g>
         <line x1={0} x2={w - R} y1={layout.medsY - 4} y2={layout.medsY - 4} stroke="var(--grid)" />
         <circle cx={10} cy={layout.routY + 11} r="4" fill="var(--s7)" />
         <text x={22} y={layout.routY + 15} fontSize="12" fill="var(--ink)">Routines</text>
         <line x1={0} x2={w - R} y1={layout.routY - 4} y2={layout.routY - 4} stroke="var(--grid)" />
-        {layout.meds.length === 0 && <text x={L} y={layout.medsY + 15} fontSize="11" fill="var(--ink-2)">None in this period</text>}
+        {layout.meds.length === 0 && <text x={L} y={medsMid + 4} fontSize="11" fill="var(--ink-2)">None in this period</text>}
+        {scheduleLine}
+        {medsOpen && medRows}
         {layout.routines.length === 0 && <text x={L} y={layout.routY + 15} fontSize="11" fill="var(--ink-2)">None in this period</text>}
-        {bars(layout.meds, layout.medsY, 'var(--s6)')}
         {bars(layout.routines, layout.routY, 'var(--s7)')}
         {visible.map((e) => {
           const lane = layout.lanes.find((l) => l.types.includes(e.event_type)) ?? layout.lanes[4]
