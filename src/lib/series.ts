@@ -77,3 +77,20 @@ export const pctChange = (value: number, prev: number | undefined) => (prev == n
 
 export const rangeText = (low: number | null, high: number | null, fmt: (n: number) => string) =>
   low != null && high != null ? `${fmt(low)}–${fmt(high)}` : high != null ? `under ${fmt(high)}` : low != null ? `over ${fmt(low)}` : ''
+
+export interface Row { b: Biomarker; series: Pt[]; last: Pt; delta: number | null; pct: number | null; target: Target | null; status: Assessment }
+/** One row per biomarker that has a numeric result: its whole series, latest value, change and status. */
+export function latestRows(meas: Measurement[], targets: Target[], biomarkers: Biomarker[], conversions: Conversion[]): Row[] {
+  const by = new Map<string, Measurement[]>()
+  for (const m of meas) if (m.biomarker_id) by.set(m.biomarker_id, [...(by.get(m.biomarker_id) ?? []), m])
+  return biomarkers.filter((b) => by.has(b.id)).flatMap((b): Row[] => {
+    const series = toSeries(by.get(b.id)!, b, conversions)
+    const last = series.at(-1), prev = series.at(-2)
+    if (!last) return []
+    const target = currentTarget(targets, b.id)
+    return [{
+      b, series, last, target, delta: prev ? last.value - prev.value : null,
+      pct: pctChange(last.value, prev?.value), status: assess(last, target),
+    }]
+  })
+}

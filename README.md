@@ -7,6 +7,9 @@ DEXA scans, diagnoses, supplements and routines, plus clean per-biomarker charts
 - **Backend**: Supabase project `hvuoclgqnfyzgltnrckr` (Postgres with row level security, Auth with optional TOTP, private Storage bucket `documents`).
 - **PDF reading**: Supabase Edge Function `extract-document` calls the Claude API. Needs the `ANTHROPIC_API_KEY` function secret.
 
+The homepage (`/`) shows one tile per health area. `src/lib/areas.ts` defines which markers belong to each area, how a
+tile picks the marker to lead with, and when a test counts as overdue.
+
 ## Run locally
 
 ```
