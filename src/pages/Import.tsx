@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import * as XLSX from 'xlsx'
-import { supabase } from '../lib/supabase'
+import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import { normName, parseNumber, parseRange, toCanonical, toISODate } from '../lib/match'
 import { CATEGORY_LABELS, EVENT_LABELS, type EventType, type Measurement } from '../lib/types'
@@ -41,7 +41,7 @@ export function ImportPage() {
 
   useEffect(() => {
     if (!person) return
-    void supabase.from('measurements').select('*').eq('person_id', person.id).then(({ data }) => setExisting((data ?? []) as Measurement[]))
+    void fetchMeasurements(person.id).then(setExisting)
   }, [person, done])
 
   const dupeKey = (date: string, name: string, value: number | null) => `${date}|${normName(name)}|${value}`

@@ -1,6 +1,21 @@
 import { createClient } from '@supabase/supabase-js'
+import type { Measurement } from './types'
 
 export const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL as string,
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string,
 )
+
+const PAGE = 1000
+
+/** Every measurement for a person, oldest first. Supabase returns at most 1000 rows per request, so read in pages. */
+export async function fetchMeasurements(personId: string): Promise<Measurement[]> {
+  const out: Measurement[] = []
+  for (;;) {
+    const { data, error } = await supabase.from('measurements').select('*').eq('person_id', personId)
+      .order('measured_on').order('id').range(out.length, out.length + PAGE - 1)
+    if (error) throw error
+    out.push(...((data ?? []) as Measurement[]))
+    if (!data || data.length < PAGE) return out
+  }
+}

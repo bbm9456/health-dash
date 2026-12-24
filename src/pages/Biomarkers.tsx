@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { supabase } from '../lib/supabase'
+import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, useApp } from '../lib/app'
 import { CATEGORY_LABELS, type Measurement, type Target } from '../lib/types'
 import { Sparkline } from '../components/SeriesChart'
@@ -19,9 +19,9 @@ export function BiomarkersPage() {
     if (!person) return
     setLoaded(false)
     void Promise.all([
-      supabase.from('measurements').select('*').eq('person_id', person.id).order('measured_on'),
+      fetchMeasurements(person.id),
       supabase.from('targets').select('*').eq('person_id', person.id),
-    ]).then(([m, t]) => { setMeas((m.data ?? []) as Measurement[]); setTargets((t.data ?? []) as Target[]); setLoaded(true) })
+    ]).then(([m, t]) => { setMeas(m); setTargets((t.data ?? []) as Target[]); setLoaded(true) })
   }, [person])
 
   const rows = useMemo(() => {

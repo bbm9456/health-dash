@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { supabase } from '../lib/supabase'
+import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import { EVENT_LABELS, KIND_LABELS, type HealthEvent, type Intervention, type Measurement } from '../lib/types'
 import { LANES, TimelineChart, laneFor } from '../components/TimelineChart'
@@ -30,9 +30,9 @@ export function TimelinePage() {
     const [e, i, m] = await Promise.all([
       supabase.from('events').select('*').eq('person_id', person.id).order('occurred_on', { ascending: false }),
       supabase.from('interventions').select('*').eq('person_id', person.id).order('started_on', { ascending: false }),
-      supabase.from('measurements').select('*').eq('person_id', person.id).not('event_id', 'is', null),
+      fetchMeasurements(person.id),
     ])
-    setEvents((e.data ?? []) as HealthEvent[]); setInterventions((i.data ?? []) as Intervention[]); setMeas((m.data ?? []) as Measurement[])
+    setEvents((e.data ?? []) as HealthEvent[]); setInterventions((i.data ?? []) as Intervention[]); setMeas(m)
     setLoaded(true)
   }, [person])
   useEffect(() => { void load() }, [load])
