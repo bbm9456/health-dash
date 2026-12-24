@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { today, useApp } from '../lib/app'
 import { EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention, type InterventionKind } from '../lib/types'
+import { correctPeriod, isMed } from '../lib/interventions'
 import { Modal } from './Modal'
 
 /** Pick an existing doctor/facility or type a new name; new names are created on save. */
@@ -112,7 +113,7 @@ export function EventForm({ event, defaultType = 'visit', onClose, onSaved }: {
   )
 }
 
-export function InterventionForm({ item, defaultKind = 'supplement', onClose, onSaved }: {
+export function InterventionForm({ item, defaultKind = 'exercise', onClose, onSaved }: {
   item?: Intervention | null; defaultKind?: InterventionKind; onClose: () => void; onSaved: () => void
 }) {
   const { person, household, practitioners, reload } = useApp()
@@ -126,16 +127,27 @@ export function InterventionForm({ item, defaultKind = 'supplement', onClose, on
   const [stopped, setStopped] = useState(item?.stopped_on ?? '')
   const [prac, setPrac] = useState({ id: item?.practitioner_id ?? null, newName: '' })
   const [err, setErr] = useState('')
-  const med = kind === 'supplement' || kind === 'medication'
+  const [stopUnknown, setStopUnknown] = useState(item?.stop_date_unknown ?? false)
+  const [stopReason, setStopReason] = useState(item?.stop_reason ?? '')
+  const med = !!item && isMed(item)
 
   const save = async () => {
     if (!person || !household) return
     if (!name.trim()) return setErr('Give it a name.')
+    if (!started) return setErr('Pick a start date.')
+    const end = stopUnknown ? null : stopped || null
+    if (end && end < started) return setErr('The stop date is before the start date.')
     try {
       const practitioner_id = await resolveNamed('practitioners', household.id, prac)
       const row = {
         person_id: person.id, kind, name: name.trim(), dose: dose || null, frequency: frequency || null,
-        details: details || null, reason: reason || null, started_on: started, stopped_on: stopped || null, practitioner_id,
+        details: details || null, reason: reason || null, started_on: started, stopped_on: end,
+        stop_date_unknown: stopUnknown, stop_reason: stopReason || null, practitioner_id,
+      }
+      if (item?.catalog_id) {
+        const problem = await correctPeriod(item, row)
+        if (problem) return setErr(problem)
+        await reload(); onSaved(); return onClose()
       }
       const { error } = item ? await supabase.from('interventions').update(row).eq('id', item.id) : await supabase.from('interventions').insert(row)
       if (error) throw error
@@ -149,26 +161,28 @@ export function InterventionForm({ item, defaultKind = 'supplement', onClose, on
     onSaved(); onClose()
   }
   return (
-    <Modal title={item ? 'Edit entry' : 'Add supplement or routine'} onClose={onClose}>
-      <div className="grid2">
+    <Modal title={med ? `Edit ${item.name}` : item ? 'Edit entry' : 'Add routine'} onClose={onClose}>
+      {!med && <div className="grid2">
         <div className="field"><label>Kind</label>
           <select value={kind} onChange={(e) => setKind(e.target.value as InterventionKind)}>
-            {Object.entries(KIND_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            {Object.entries(KIND_LABELS).filter(([k]) => k !== 'supplement' && k !== 'medication').map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select></div>
-        <div className="field"><label>Name</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder={med ? 'Vitamin D3, Rosuvastatin…' : 'Zone 2 cardio, strength 3x/week…'} /></div>
-      </div>
+        <div className="field"><label>Name</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Zone 2 cardio, strength 3x/week…" /></div>
+      </div>}
       <div className="grid2">
         <div className="field"><label>{med ? 'Dose' : 'Amount'}</label><input value={dose} onChange={(e) => setDose(e.target.value)} placeholder={med ? '5000 IU' : '45 min'} /></div>
         <div className="field"><label>How often</label><input value={frequency} onChange={(e) => setFrequency(e.target.value)} placeholder="Daily, 3x per week…" /></div>
       </div>
       <div className="grid2">
         <div className="field"><label>Started</label><input type="date" value={started} onChange={(e) => setStarted(e.target.value)} /></div>
-        <div className="field"><label>Stopped (leave blank if ongoing)</label><input type="date" value={stopped} onChange={(e) => setStopped(e.target.value)} /></div>
+        <div className="field"><label>Stopped (leave blank if ongoing)</label><input type="date" value={stopUnknown ? '' : stopped} disabled={stopUnknown} onChange={(e) => setStopped(e.target.value)} />
+          <label className="row" style={{ gap: 6, margin: '6px 0 0' }}><input type="checkbox" checked={stopUnknown} onChange={(e) => setStopUnknown(e.target.checked)} /> Stopped, but I don't know when</label></div>
       </div>
       <NamedPicker label="Recommended by" options={practitioners} value={prac} onChange={setPrac} />
       <div className="field"><label>Why</label><input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Low vitamin D on March labs…" /></div>
       <div className="field"><label>Details</label><textarea value={details} onChange={(e) => setDetails(e.target.value)} /></div>
-      <p className="muted small">To record a dose change, set a stop date on the old entry and add a new one starting that day.</p>
+      {(stopped || stopUnknown) && <div className="field"><label>Why stopped</label><input value={stopReason} onChange={(e) => setStopReason(e.target.value)} /></div>}
+      {med && <p className="muted small">This corrects one period. To record a new dose, use Change dose on the Supplements page.</p>}
       {err && <div className="err">{err}</div>}
       <div className="row between">
         <div>{item && <button className="danger" onClick={remove}>Delete</button>}</div>

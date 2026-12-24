@@ -91,3 +91,15 @@ tr.click { cursor: pointer; } tr.click:hover td { background: var(--wash); }
   .shell { grid-template-columns: minmax(0, 1fr); }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; }
 }
+.picklist { margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; max-height: 300px; overflow: auto; }
+.picklist button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; border-bottom: 1px solid var(--grid); }
+.picklist button:last-child { border-bottom: 0; }
+.row.actions { flex-wrap: nowrap; justify-content: flex-end; white-space: nowrap; }
+.step { margin-top: 10px; padding: 12px 14px; border-radius: 10px; background: var(--wash); }
+@media (max-width: 800px) {
+  .stack thead { display: none; }
+  .stack tr { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--grid); padding: 6px 0; }
+  .stack td { border-bottom: 0; padding: 4px 8px; }
+  .stack td:has(.actions) { width: 100%; }
+  .row.actions { justify-content: flex-start; gap: 18px; }
+}

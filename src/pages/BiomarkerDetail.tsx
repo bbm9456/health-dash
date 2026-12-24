@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import type { Intervention, Measurement, Note, Target } from '../lib/types'
+import { changesOf, changeText } from '../lib/interventions'
 import { SeriesChart, outOfRange } from '../components/SeriesChart'
 import { Modal } from '../components/Modal'
 import { currentTarget, rangeText, statusOf, STATUS_LABEL, toSeries } from '../lib/series'
@@ -42,10 +43,7 @@ export function BiomarkerDetailPage() {
     for (const n of notes) if (n.measurement_id) c.set(n.measurement_id, (c.get(n.measurement_id) ?? 0) + 1)
     return c
   }, [notes])
-  const markers = useMemo(() => showMarkers ? ints.flatMap((i) => [
-    { date: i.started_on, label: `Started ${i.name}${i.dose ? ` ${i.dose}` : ''}` },
-    ...(i.stopped_on ? [{ date: i.stopped_on, label: `Stopped ${i.name}` }] : []),
-  ]) : [], [ints, showMarkers])
+  const markers = useMemo(() => showMarkers ? changesOf(ints).map((c) => ({ date: c.date, label: changeText(c) })) : [], [ints, showMarkers])
 
   if (!person) return null
   if (!b) return <div className="card">Marker not found. <Link to="/biomarkers">Back to biomarkers</Link></div>

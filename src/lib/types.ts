@@ -50,6 +50,12 @@ export interface Intervention {
   id: string; person_id: string; kind: InterventionKind; name: string; dose: string | null
   frequency: string | null; details: string | null; started_on: string; stopped_on: string | null
   reason: string | null; practitioner_id: string | null
+  catalog_id: string | null; stop_date_unknown: boolean; stop_reason: string | null
+}
+/** A supplement or medication on a person's pick list. */
+export interface CatalogItem {
+  id: string; person_id: string; kind: 'supplement' | 'medication'; name: string; brand: string | null
+  default_dose: string | null; default_frequency: string | null; notes: string | null; hidden: boolean
 }
 export interface Variant {
   id: string; person_id: string; rsid: string | null; gene: string | null; genotype: string | null

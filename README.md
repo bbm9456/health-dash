@@ -23,7 +23,9 @@ npm run dev
   `biomarkers` row through `biomarker_aliases` (Labcorp/Quest names) with `unit_conversions` into one canonical unit.
 - `targets` are personal goal ranges per person and biomarker, with history. `notes` attach to a result, a biomarker series or an event.
 - `dexa_regions` hold each DEXA scan's fat, lean, bone and density per body region, hanging off the scan's `events` row.
-- `interventions` are supplements, medications and routines with start and stop dates.
+- `interventions` are supplements, medications and routines with start and stop dates. For supplements and medications,
+  each row is one period at one dose and points at an `intervention_catalog` item (the person's pick list). A dose change
+  (`change_dose`) closes one period and opens the next on the same day.
 - `genetic_variants`, `documents` (original files).
 
 Access: household admins see everyone in the household. Other logins see only people shared with them in `person_access`.
