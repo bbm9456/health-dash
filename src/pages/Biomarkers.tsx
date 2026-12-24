@@ -138,7 +138,8 @@ export function BiomarkersPage() {
                         <td className="num"><b>{fmtNum(last.value)}</b> <span className="muted small">{b.canonical_unit}</span></td>
                         <td className="num muted small">{delta == null ? '' : delta === 0 ? 'No change' : <>
                           {delta > 0 ? '+' : ''}{fmtNum(delta)}{pct != null && <div>{pct > 0 ? '+' : ''}{Math.abs(pct) < 10 ? +pct.toFixed(1) : pct.toFixed(0)}%</div>}</>}</td>
-                        <td><Sparkline values={series.map((p) => p.value)} low={target?.target_low} high={target?.target_high} /></td>
+                        <td><Sparkline values={series.map((p) => p.value)} lab={{ low: last.refLow, high: last.refHigh }}
+                          own={target && { low: target.target_low, high: target.target_high }} /></td>
                         <td className="num small">
                           {target && <div>Yours {rangeText(target.target_low, target.target_high, fmtNum)}</div>}
                           <div className="muted">{labRange ? `Lab ${labRange}` : 'No lab range'}</div>
@@ -154,6 +155,7 @@ export function BiomarkersPage() {
               </table></div>
             </div>
           ))}
+          <p className="muted small">In the trend charts, grey shading is the lab range from the latest result and green is your own range.</p>
           <p className="muted small">Slightly, moderately and far describe distance outside the range: under 15%, 15 to 50%, and over 50% of the limit or of the range's width, whichever shows the bigger gap. They are not a medical judgement.</p>
           {unmatched.length > 0 && (
             <div className="card">

@@ -191,20 +191,28 @@ export function SeriesChart({
   )
 }
 
-export function Sparkline({ values, low, high, width = 120, height = 28 }: {
-  values: number[]; low?: number | null; high?: number | null; width?: number; height?: number
+interface Range { low: number | null; high: number | null }
+
+/** Small trend line over its shaded ranges: the lab's in grey, the person's own in green. A one-sided range shades to the edge. */
+export function Sparkline({ values, lab, own, width = 120, height = 32 }: {
+  values: number[]; lab?: Range | null; own?: Range | null; width?: number; height?: number
 }) {
   if (!values.length) return null
-  const all = [...values, ...(low != null ? [low] : []), ...(high != null ? [high] : [])]
+  const all = [...values, lab?.low, lab?.high, own?.low, own?.high].filter((v) => v != null)
   const mn = Math.min(...all), mx = Math.max(...all)
-  const X = (i: number) => 4 + (values.length === 1 ? (width - 8) / 2 : (i / (values.length - 1)) * (width - 8))
-  const Y = (v: number) => 4 + (1 - (v - mn) / (mx - mn || 1)) * (height - 8)
+  const pad = 6 // room for the end dot, and for a one-sided range to show past its limit
+  const X = (i: number) => pad + (values.length === 1 ? (width - pad * 2) / 2 : (i / (values.length - 1)) * (width - pad * 2))
+  const Y = (v: number) => (mx === mn ? height / 2 : pad + (1 - (v - mn) / (mx - mn)) * (height - pad * 2))
   const d = values.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join('')
+  const band = (r: Range | null | undefined, fill: string) => {
+    if (!r || (r.low == null && r.high == null)) return null
+    const top = r.high == null ? 0 : Y(r.high), bottom = r.low == null ? height : Y(r.low)
+    return <rect x="0" width={width} y={top} height={Math.max(1, bottom - top)} fill={fill} />
+  }
   return (
-    <svg width={width} height={height} aria-hidden="true">
-      {(low != null || high != null) && (
-        <rect x="0" width={width} y={Y(high ?? mx)} height={Math.max(1, Y(low ?? mn) - Y(high ?? mx))} fill="var(--target-band)" />
-      )}
+    <svg width={width} height={height} aria-hidden="true" style={{ display: 'block' }}>
+      {band(lab, 'var(--spark-band)')}
+      {band(own, 'var(--target-band)')}
       <path d={d} fill="none" stroke="var(--s1)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
       <circle cx={X(values.length - 1)} cy={Y(values[values.length - 1])} r="3.5" fill="var(--s1)" stroke="var(--surface)" strokeWidth="1.5" />
     </svg>
