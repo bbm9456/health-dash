@@ -12,6 +12,7 @@ import {
   Moon,
   Pill,
   ScanLine,
+  Search,
   Settings,
   Sparkles,
   Stethoscope,
@@ -22,6 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { BrandMark } from './components/BrandMark'
+import { MarkerSearch, SearchButton } from './components/MarkerSearch'
 import { supabase } from './lib/supabase'
 import { AppProvider, useApp } from './lib/app'
 import { useTheme, type ThemeMode } from './lib/theme'
@@ -80,9 +82,23 @@ function Shell() {
   const { loading, household, people, person, setPersonId } = useApp()
   const { mode, setMode } = useTheme()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const loc = useLocation()
 
   useEffect(() => { setMenuOpen(false) }, [loc.pathname, loc.search])
+
+  const ready = !loading && !!household && people.length > 0
+  useEffect(() => {
+    if (!ready) return
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'k') return
+      e.preventDefault()
+      // Leave an open form alone, so a half-typed entry isn't lost by jumping to another page.
+      if (!document.querySelector('.modal-bg:not(.search-bg)')) setSearchOpen((o) => !o)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [ready])
 
   if (loading) {
     return (
@@ -118,7 +134,10 @@ function Shell() {
             <b style={{ fontFamily: 'var(--font-display)', fontSize: 15 }}>Health Dash</b>
           </div>
         </div>
-        <div className="row" style={{ gap: 7 }}>
+        <div className="row" style={{ gap: 7, flexWrap: 'nowrap' }}>
+          <button type="button" className="icon-btn" onClick={() => setSearchOpen(true)} aria-label="Search biomarkers">
+            <Search size={18} />
+          </button>
           <span className="avatar" style={{ width: 26, height: 26, fontSize: 11 }}>{initialsOf(person?.display_name)}</span>
           <span className="small" style={{ fontWeight: 600 }}>{person?.display_name}</span>
         </div>
@@ -181,6 +200,7 @@ function Shell() {
       </aside>
 
       <main className="main" key={person?.id}>
+        <SearchButton onClick={() => setSearchOpen(true)} />
         <Routes>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/timeline" element={<TimelinePage />} />
@@ -200,6 +220,7 @@ function Shell() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
+      {searchOpen && <MarkerSearch onClose={() => setSearchOpen(false)} />}
     </div>
   )
 }

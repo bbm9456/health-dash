@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, SlidersHorizontal, Upload } from 'lucide-react'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, useApp } from '../lib/app'
-import { CATEGORY_LABELS, type Biomarker, type Measurement, type Target } from '../lib/types'
+import type { Biomarker, Measurement, Target } from '../lib/types'
 import { RangeGauge } from '../components/RangeGauge'
 import { Sparkline } from '../components/SeriesChart'
 import { CardSkeleton } from '../components/Skeleton'
@@ -11,6 +11,7 @@ import { StatusBadge, statusColor } from '../components/StatusBadge'
 import { TargetForm } from '../components/TargetForm'
 import { currentTarget, latestRows, needsAttention, rangeText, type Row } from '../lib/series'
 import { AREAS, inArea } from '../lib/areas'
+import { buildSearchIndex, categoryLabel, categoryOf, searchMarkers } from '../lib/markerSearch'
 
 type SortKey = 'change' | 'status' | 'date'
 const SORT_KEYS: SortKey[] = ['change', 'status', 'date']
@@ -34,10 +35,9 @@ function sortRows(rows: Row[], key: SortKey, asc: boolean) {
     return (a < c ? -1 : a > c ? 1 : 0) * (asc ? 1 : -1)
   })
 }
-const catOf = (b: Biomarker) => (b.household_id ? 'custom' : b.category)
 
 export function BiomarkersPage() {
-  const { person, biomarkers, conversions } = useApp()
+  const { person, biomarkers, aliases, conversions } = useApp()
   const nav = useNavigate()
   const [meas, setMeas] = useState<Measurement[]>([])
   const [targets, setTargets] = useState<Target[]>([])
@@ -79,11 +79,13 @@ export function BiomarkersPage() {
     return [...names.entries()]
   }, [meas])
 
-  const shown = rows.filter((r) => (!q || `${r.b.name} ${r.b.short_name}`.toLowerCase().includes(q.toLowerCase()))
+  const index = useMemo(() => buildSearchIndex(allRows.map((r) => r.b), aliases), [allRows, aliases])
+  const found = useMemo(() => (q.trim() ? new Set(searchMarkers(index, q).flatMap((s) => s.markers.map((b) => b.id))) : null), [index, q])
+  const shown = rows.filter((r) => (!found || found.has(r.b.id))
     && (only === 'all' || needsAttention(r.status)))
   const groups: { key: string; title: string; rows: Row[] }[] = sortKey
     ? [{ key: 'sorted', title: SORT_LABEL[sortKey][asc ? 1 : 0], rows: sortRows(shown, sortKey, asc) }]
-    : [...new Set(shown.map((r) => catOf(r.b)))].map((c) => ({ key: c, title: CATEGORY_LABELS[c] ?? c, rows: shown.filter((r) => catOf(r.b) === c) }))
+    : [...new Set(shown.map((r) => categoryOf(r.b)))].map((c) => ({ key: c, title: categoryLabel(c), rows: shown.filter((r) => categoryOf(r.b) === c) }))
   const sortHead = (key: SortKey, label: string) => (
     <th aria-sort={sortKey === key ? (asc ? 'ascending' : 'descending') : undefined}>
       <button type="button" className="sorthead" onClick={() => setSort(key, sortKey === key && !asc)}>
@@ -117,7 +119,7 @@ export function BiomarkersPage() {
           <div className="toolbar">
             <div className="input-icon" style={{ flex: '1 1 210px', maxWidth: 280 }}>
               <Search aria-hidden="true" />
-              <input placeholder="Search markers…" value={q} onChange={(e) => setQ(e.target.value)} />
+              <input placeholder="Filter this list…" aria-label="Filter markers" value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
             <select
               aria-label="Health area"
@@ -171,7 +173,7 @@ export function BiomarkersPage() {
                       const labRange = rangeText(last.refLow, last.refHigh, fmtNum)
                       const own = target && { low: target.target_low, high: target.target_high }
                       const lab = { low: last.refLow, high: last.refHigh }
-                      const sub = [b.short_name && b.short_name !== b.name ? b.name : '', sortKey ? CATEGORY_LABELS[catOf(b)] ?? catOf(b) : ''].filter(Boolean).join(' · ')
+                      const sub = [b.short_name && b.short_name !== b.name ? b.name : '', sortKey ? categoryLabel(categoryOf(b)) : ''].filter(Boolean).join(' · ')
                       return (
                         <tr key={b.id} className="click" onClick={() => nav(`/biomarkers/${b.id}`)}>
                           <td>
