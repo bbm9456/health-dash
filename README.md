@@ -40,6 +40,9 @@ npm run dev
   puts them back.
 - `genetic_variants`, `documents` (original files).
 
+The Doctors page (`/providers`) lists only the doctors and facilities linked to the selected person's own records. Admins can also pick
+Everyone, which includes ones not linked to any visit. The rows themselves are shared by the household.
+
 Access: household admins see everyone in the household. Other logins see only people shared with them in `person_access`.
 
 ## AI access
