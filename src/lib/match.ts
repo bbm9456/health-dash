@@ -1,4 +1,4 @@
-import type { Alias, Biomarker, Conversion } from './types'
+import type { Alias, Biomarker, Conversion } from './types.ts'
 
 export const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9%]+/g, '')
 export const normUnit = (s: string | null | undefined) =>

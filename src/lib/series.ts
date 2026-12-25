@@ -1,5 +1,5 @@
-import { normUnit, toCanonical } from './match'
-import type { Biomarker, Conversion, Measurement, Target } from './types'
+import { normUnit, toCanonical } from './match.ts'
+import type { Biomarker, Conversion, Measurement, Target } from './types.ts'
 
 export interface Pt {
   m: Measurement
