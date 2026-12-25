@@ -1,8 +1,29 @@
-import { useEffect, useState } from 'react'
-import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom'
+import { useEffect, useState, type ReactNode } from 'react'
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import type { Session } from '@supabase/supabase-js'
+import {
+  Activity,
+  CalendarRange,
+  Dna,
+  LayoutGrid,
+  LogOut,
+  Menu,
+  Monitor,
+  Moon,
+  Pill,
+  ScanLine,
+  Settings,
+  Sparkles,
+  Stethoscope,
+  Sun,
+  TestTube2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react'
 import { supabase } from './lib/supabase'
 import { AppProvider, useApp } from './lib/app'
+import { useTheme, type ThemeMode } from './lib/theme'
 import { AuthPage, MfaChallenge } from './pages/Auth'
 import { Onboarding } from './pages/Onboarding'
 import { OverviewPage } from './pages/Overview'
@@ -30,40 +51,127 @@ export default function App() {
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => { setSession(s); if (s) setTimeout(() => void checkMfa(), 0); else setNeedMfa(false) })
     return () => sub.subscription.unsubscribe()
   }, [])
-  if (session === undefined) return null
+  if (session === undefined) {
+    return (
+      <div className="auth-wrap">
+        <div className="spinner" aria-label="Loading" />
+      </div>
+    )
+  }
   if (!session) return <AuthPage />
   if (needMfa) return <MfaChallenge onDone={() => void checkMfa()} />
   return <AppProvider session={session}><BrowserRouter><Shell /></BrowserRouter></AppProvider>
 }
 
+function initialsOf(name: string | undefined) {
+  if (!name) return '?'
+  const parts = name.trim().split(/\s+/)
+  return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase() || '?'
+}
+
 function Shell() {
   const { loading, household, people, person, setPersonId } = useApp()
-  if (loading) return null
+  const { mode, setMode } = useTheme()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const loc = useLocation()
+
+  useEffect(() => { setMenuOpen(false) }, [loc.pathname, loc.search])
+
+  if (loading) {
+    return (
+      <div className="auth-wrap">
+        <div className="spinner" aria-label="Loading your health record" />
+      </div>
+    )
+  }
   if (!household || people.length === 0) return <Onboarding />
-  const nav = (to: string, label: string) => <NavLink to={to} end={to === '/'} className={({ isActive }) => `nav ${isActive ? 'active' : ''}`}>{label}</NavLink>
+
+  const nav = (to: string, label: string, icon: ReactNode) => (
+    <NavLink to={to} end={to === '/'} className={({ isActive }) => `nav ${isActive ? 'active' : ''}`}>
+      {icon}
+      <span>{label}</span>
+    </NavLink>
+  )
+
+  const themes: { id: ThemeMode; label: string; icon: ReactNode }[] = [
+    { id: 'light', label: 'Light', icon: <Sun size={12} /> },
+    { id: 'dark', label: 'Dark', icon: <Moon size={12} /> },
+    { id: 'system', label: 'Auto', icon: <Monitor size={12} /> },
+  ]
+
   return (
     <div className="shell">
-      <aside className="side">
-        <div className="brand">Health Dash</div>
-        <div style={{ padding: '0 6px 10px' }}>
-          <select value={person?.id} onChange={(e) => setPersonId(e.target.value)} aria-label="Person">
+      <header className="mobile-bar">
+        <div className="row" style={{ gap: 9 }}>
+          <button type="button" className="icon-btn" onClick={() => setMenuOpen(true)} aria-label="Open menu">
+            <Menu size={18} />
+          </button>
+          <div className="row" style={{ gap: 8 }}>
+            <span className="brand-mark" style={{ width: 26, height: 26, borderRadius: 7 }}><Activity size={14} strokeWidth={2.4} /></span>
+            <b style={{ fontFamily: 'var(--font-display)', fontSize: 15 }}>Health Dash</b>
+          </div>
+        </div>
+        <div className="row" style={{ gap: 7 }}>
+          <span className="avatar" style={{ width: 26, height: 26, fontSize: 11 }}>{initialsOf(person?.display_name)}</span>
+          <span className="small" style={{ fontWeight: 600 }}>{person?.display_name}</span>
+        </div>
+      </header>
+
+      <div className={`drawer-bg ${menuOpen ? 'open' : ''}`} onClick={() => setMenuOpen(false)} />
+
+      <aside className={`side ${menuOpen ? 'open' : ''}`}>
+        <div className="row between" style={{ flexWrap: 'nowrap', paddingRight: 2 }}>
+          <div className="brand">
+            <span className="brand-mark"><Activity size={16} strokeWidth={2.4} /></span>
+            <span>Health Dash</span>
+          </div>
+          {menuOpen && (
+            <button type="button" className="icon-btn" onClick={() => setMenuOpen(false)} aria-label="Close menu" style={{ marginBottom: 12 }}>
+              <X size={16} />
+            </button>
+          )}
+        </div>
+
+        <div className="profile-box">
+          <span className="avatar" aria-hidden="true">{initialsOf(person?.display_name)}</span>
+          <select className="profile-select" value={person?.id} onChange={(e) => setPersonId(e.target.value)} aria-label="Person">
             {people.map((p) => <option key={p.id} value={p.id}>{p.display_name}</option>)}
           </select>
         </div>
-        {nav('/', 'Overview')}
-        {nav('/timeline', 'Timeline')}
-        {nav('/biomarkers', 'Biomarkers')}
-        {nav('/body', 'Body scans')}
-        {nav('/supplements', 'Supplements')}
-        {nav('/genetics', 'Genetics')}
-        {nav('/import', 'Import')}
+
+        <div className="nav-section">Health Record</div>
+        {nav('/', 'Overview', <LayoutGrid />)}
+        {nav('/timeline', 'Timeline', <CalendarRange />)}
+        {nav('/biomarkers', 'Biomarkers', <TestTube2 />)}
+        {nav('/body', 'Body scans', <ScanLine />)}
+        {nav('/supplements', 'Supplements', <Pill />)}
+        {nav('/genetics', 'Genetics', <Dna />)}
+        {nav('/import', 'Import', <Upload />)}
+
         <div className="spacer" />
-        {nav('/providers', 'Doctors')}
-        {nav('/family', 'Family')}
-        {nav('/ai', 'AI access')}
-        {nav('/settings', 'Settings')}
-        <button className="link small" style={{ textAlign: 'left', padding: '8px 10px' }} onClick={() => supabase.auth.signOut()}>Sign out</button>
+
+        <div className="nav-section">Household & Tools</div>
+        {nav('/providers', 'Doctors', <Stethoscope />)}
+        {nav('/family', 'Family', <Users />)}
+        {nav('/ai', 'AI access', <Sparkles />)}
+        {nav('/settings', 'Settings', <Settings />)}
+
+        <div className="side-footer">
+          <div className="theme-seg" role="group" aria-label="Color theme">
+            {themes.map((t) => (
+              <button key={t.id} type="button" className={mode === t.id ? 'on' : ''} onClick={() => setMode(t.id)} aria-pressed={mode === t.id}>
+                {t.icon}
+                <span>{t.label}</span>
+              </button>
+            ))}
+          </div>
+          <button type="button" className="signout-btn" onClick={() => supabase.auth.signOut()}>
+            <LogOut size={15} />
+            <span>Sign out</span>
+          </button>
+        </div>
       </aside>
+
       <main className="main" key={person?.id}>
         <Routes>
           <Route path="/" element={<OverviewPage />} />

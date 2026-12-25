@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { AlertCircle, Plus, UploadCloud } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
@@ -9,7 +10,7 @@ import { CATEGORY_LABELS, EVENT_LABELS, type EventType, type Measurement } from 
 interface Row {
   include: boolean; date: string; name: string; value: number | null; valueText: string | null; unit: string
   refLow: number | null; refHigh: number | null; refText: string | null; flag: string | null; loinc: string | null
-  biomarkerId: string // '' = unmatched, '__new' = create custom marker
+  biomarkerId: string
   auto: boolean; dupe: boolean
 }
 interface Draft {
@@ -29,10 +30,10 @@ export function ImportPage() {
   const { person, household, matcher, biomarkers, conversions, practitioners, facilities, reload } = useApp()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [busy, setBusy] = useState('')
+  const [dragging, setDragging] = useState(false)
   const [err, setErr] = useState('')
   const [done, setDone] = useState('')
   const [existing, setExisting] = useState<Measurement[]>([])
-  // spreadsheet mapping state
   const [book, setBook] = useState<{ name: string; sheets: Record<string, Grid> } | null>(null)
   const [sheet, setSheet] = useState('')
   const [layout, setLayout] = useState<'long' | 'wide'>('long')
@@ -56,7 +57,6 @@ export function ImportPage() {
     }
   }
 
-  // ---------- file intake ----------
   const onFile = async (file: File) => {
     setErr(''); setDone(''); setDraft(null); setBook(null)
     if (!person) return
@@ -71,7 +71,7 @@ export function ImportPage() {
     }
     if (!/\.(pdf|png|jpe?g|webp)$/i.test(file.name)) return setErr('Use a PDF, an image, or a spreadsheet (xlsx, xls, csv).')
     try {
-      setBusy('Uploading…')
+      setBusy('Uploading document…')
       const path = `${person.id}/${crypto.randomUUID()}-${file.name.replace(/[^\w.-]+/g, '_')}`
       const up = await supabase.storage.from('documents').upload(path, file, { contentType: file.type || 'application/pdf' })
       if (up.error) throw up.error
@@ -84,7 +84,6 @@ export function ImportPage() {
       if (fnErr) {
         let msg = fnErr.message
         try { msg = (await (fnErr as { context?: Response }).context?.json())?.error ?? msg } catch { /* keep default */ }
-        // Keep the upload: let the user enter details by hand against the stored file.
         setErr(`${msg} The file is saved. You can fill in the details below by hand.`)
         setDraft(blankDraft(file.name, doc.id))
         return
@@ -108,7 +107,6 @@ export function ImportPage() {
     summary: '', findings: '', impression: '', modality: '', bodyPart: '', rows: [], variants: [],
   })
 
-  // ---------- spreadsheet mapping ----------
   const grid = book ? book.sheets[sheet] ?? [] : []
   const headerIdx = useMemo(() => grid.findIndex((r) => r.filter((c) => c != null && c !== '').length >= 2), [grid])
   const headers = useMemo(() => (grid[headerIdx] ?? []).map((h) => (h instanceof Date ? toISODate(h)! : String(h ?? ''))), [grid, headerIdx])
@@ -169,7 +167,6 @@ export function ImportPage() {
     setBook(null)
   }
 
-  // ---------- save ----------
   const setRow = (i: number, patch: Partial<Row>) => setDraft((d) => d && { ...d, rows: d.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) })
   const included = draft?.rows.filter((r) => r.include) ?? []
   const unmatched = included.filter((r) => !r.biomarkerId).length
@@ -190,7 +187,6 @@ export function ImportPage() {
       const practitioner_id = await findOrCreate('practitioners', practitioners, draft.practitioner)
       const facility_id = await findOrCreate('facilities', facilities, draft.facility)
 
-      // custom markers
       const created = new Map<string, string>()
       for (const r of included.filter((x) => x.biomarkerId === '__new')) {
         const key = normName(r.name)
@@ -204,7 +200,6 @@ export function ImportPage() {
       }
       const bmById = new Map(biomarkers.map((b) => [b.id, b]))
 
-      // one event per distinct date (a spreadsheet can hold years of draws)
       const dates = [...new Set(included.map((r) => r.date))]
       if (!dates.length) dates.push(draft.date)
       const eventIds = new Map<string, string>()
@@ -235,13 +230,12 @@ export function ImportPage() {
       })
       if (meas.length) { const { error } = await supabase.from('measurements').insert(meas); if (error) throw error }
 
-      // remember the matches the user made by hand, so this lab's name is recognised next time
       const learned = new Map<string, { biomarker_id: string; alias: string; lab_provider: string | null; household_id: string }>()
       for (const r of included) {
         if (r.auto || !r.biomarkerId || r.biomarkerId === '__new') continue
         learned.set(normName(r.name), { biomarker_id: r.biomarkerId, alias: r.name, lab_provider: null, household_id: household.id })
       }
-      for (const a of learned.values()) await supabase.from('biomarker_aliases').insert(a) // duplicates are rejected by the unique index; fine
+      for (const a of learned.values()) await supabase.from('biomarker_aliases').insert(a)
 
       if (draft.variants.length) {
         const { error } = await supabase.from('genetic_variants').insert(draft.variants.map((v) => ({ ...v, person_id: person.id, source: draft.lab || draft.source, document_id: draft.documentId })))
@@ -266,21 +260,34 @@ export function ImportPage() {
 
   return (
     <div>
-      <h1>Import</h1>
-      <div className="muted" style={{ marginBottom: 14 }}>Add a lab report, DEXA report, imaging report, visit summary or spreadsheet for <b>{person.display_name}</b>. Nothing is saved until you review it.</div>
+      <div className="page-head">
+        <div>
+          <h1>Import</h1>
+          <div className="muted">Add a lab report, DEXA report, imaging report, visit summary, or spreadsheet for <b>{person.display_name}</b>. Nothing is saved until you review it.</div>
+        </div>
+      </div>
 
       {!draft && !book && (
         <div className="card">
-          <label htmlFor="file" style={{ display: 'block', border: '1.5px dashed var(--axis)', borderRadius: 12, padding: '36px 16px', textAlign: 'center', cursor: 'pointer', color: 'var(--ink)' }}
-            onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) void onFile(f) }}>
-            <div style={{ fontSize: 16, fontWeight: 600 }}>{busy || 'Drop a file here, or click to choose'}</div>
-            <div className="muted small" style={{ marginTop: 4 }}>PDF or photo of a report (read automatically), or a spreadsheet: xlsx, xls, csv</div>
+          <label
+            htmlFor="file"
+            className={`dropzone ${dragging ? 'drag' : ''}`}
+            onDragEnter={(e) => { e.preventDefault(); setDragging(true) }}
+            onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => { e.preventDefault(); setDragging(false); const f = e.dataTransfer.files[0]; if (f) void onFile(f) }}
+          >
+            <div className="dropzone-icon">
+              {busy ? <div className="spinner" /> : <UploadCloud size={22} />}
+            </div>
+            <div style={{ fontSize: 15.5, fontWeight: 600 }}>{busy || 'Drop a report or spreadsheet here, or click to browse'}</div>
+            <div className="muted small">PDF or photo of a report (extracted automatically), or Excel / CSV (.xlsx, .xls, .csv)</div>
           </label>
           <input id="file" type="file" hidden disabled={!!busy} accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv,.tsv" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void onFile(f) }} />
-          <div className="row" style={{ marginTop: 12 }}>
-            <button className="link" onClick={() => setDraft(blankDraft('Entered by hand', null))}>Or enter results by hand</button>
+          <div className="row between" style={{ marginTop: 14 }}>
+            <button type="button" className="link small" onClick={() => setDraft(blankDraft('Entered by hand', null))}>Or enter results by hand →</button>
           </div>
-          {done && <div className="ok" style={{ marginTop: 10 }}>{done} <Link to="/biomarkers">See biomarkers</Link> or the <Link to="/timeline">timeline</Link>.</div>}
+          {done && <div className="ok" style={{ marginTop: 12 }}>{done} <Link to="/biomarkers">See biomarkers</Link> or the <Link to="/timeline">timeline</Link>.</div>}
           {err && <div className="err">{err}</div>}
         </div>
       )}
@@ -309,12 +316,12 @@ export function ImportPage() {
             {layout === 'long' && colSelect('lab', 'Lab')}
           </div>
           {layout === 'wide' && <p className="muted small">{dateCols.length} date column{dateCols.length === 1 ? '' : 's'} found: {dateCols.slice(0, 6).map((c) => fmtDate(toISODate(grid[headerIdx][c]))).join(', ')}{dateCols.length > 6 ? '…' : ''}</p>}
-          <div style={{ overflow: 'auto', maxHeight: 180, border: '1px solid var(--grid)', borderRadius: 8, marginBottom: 10 }}>
+          <div style={{ overflow: 'auto', maxHeight: 200, border: '1px solid var(--grid)', borderRadius: 10, marginBottom: 12 }}>
             <table><thead><tr>{headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
               <tbody>{grid.slice(headerIdx + 1, headerIdx + 5).map((r, i) => <tr key={i}>{headers.map((_, c) => <td key={c} className="small">{r[c] instanceof Date ? toISODate(r[c]) : String(r[c] ?? '')}</td>)}</tr>)}</tbody></table>
           </div>
           {err && <div className="err">{err}</div>}
-          <div className="row" style={{ justifyContent: 'flex-end' }}><button onClick={() => setBook(null)}>Cancel</button><button className="primary" onClick={buildFromSheet}>Continue to review</button></div>
+          <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" onClick={() => setBook(null)}>Cancel</button><button type="button" className="primary" onClick={buildFromSheet}>Continue to review</button></div>
         </div>
       )}
 
@@ -343,44 +350,59 @@ export function ImportPage() {
           </div>
 
           <div className="card">
-            <div className="row between">
+            <div className="row between" style={{ marginBottom: 10 }}>
               <h2 style={{ margin: 0 }}>Results ({included.length} of {draft.rows.length} selected)</h2>
-              <button onClick={() => setDraft({ ...draft, rows: [...draft.rows, { include: true, date: draft.date, name: '', value: null, valueText: null, unit: '', refLow: null, refHigh: null, refText: null, flag: null, loinc: null, biomarkerId: '', auto: false, dupe: false }] })}>Add a row</button>
+              <button type="button" onClick={() => setDraft({ ...draft, rows: [...draft.rows, { include: true, date: draft.date, name: '', value: null, valueText: null, unit: '', refLow: null, refHigh: null, refText: null, flag: null, loinc: null, biomarkerId: '', auto: false, dupe: false }] })}>
+                <Plus size={14} /> Add a row
+              </button>
             </div>
-            {unmatched > 0 && <p className="small" style={{ margin: '8px 0' }}><span className="badge"><b style={{ color: 'var(--warning)' }}>!</b>{unmatched} not matched</span> Pick the marker each one belongs to. Your choice is remembered, so this lab's name will match automatically next time.</p>}
+            {unmatched > 0 && (
+              <div className="row small" style={{ margin: '0 0 12px', gap: 8 }}>
+                <span className="badge badge-warning"><AlertCircle size={12} /> {unmatched} not matched</span>
+                <span className="muted">Pick the marker each one belongs to. Your choice is remembered next time.</span>
+              </div>
+            )}
             {draft.rows.length === 0 ? <p className="muted small">No measured results. That's expected for imaging reports and visit notes.</p> : (
               <div style={{ overflowX: 'auto' }}>
                 <table>
-                  <thead><tr><th /><th>Name on the report</th><th>Marker</th><th>Value</th><th>Unit</th><th>Range low</th><th>Range high</th><th>Date</th></tr></thead>
+                  <thead><tr><th /><th>Name on report</th><th>Marker</th><th>Value</th><th>Unit</th><th>Low</th><th>High</th><th>Date</th></tr></thead>
                   <tbody>
                     {draft.rows.map((r, i) => (
-                      <tr key={i} style={r.include ? undefined : { opacity: 0.5 }}>
+                      <tr key={i} style={r.include ? undefined : { opacity: 0.45 }}>
                         <td><input type="checkbox" checked={r.include} onChange={(e) => setRow(i, { include: e.target.checked })} aria-label="Include" /></td>
-                        <td style={{ minWidth: 170 }}><input value={r.name} onChange={(e) => { const b = matcher.match(e.target.value, draft.lab); setRow(i, { name: e.target.value, biomarkerId: b?.id ?? r.biomarkerId, auto: !!b }) }} />
-                          {r.dupe && <div className="muted small">Already saved</div>}</td>
-                        <td style={{ minWidth: 190 }}>
+                        <td style={{ minWidth: 165 }}><input value={r.name} onChange={(e) => { const b = matcher.match(e.target.value, draft.lab); setRow(i, { name: e.target.value, biomarkerId: b?.id ?? r.biomarkerId, auto: !!b }) }} />
+                          {r.dupe && <div className="muted xs" style={{ marginTop: 2 }}>Already saved</div>}</td>
+                        <td style={{ minWidth: 195 }}>
                           <select value={r.biomarkerId} onChange={(e) => setRow(i, { biomarkerId: e.target.value, auto: false })} style={r.include && !r.biomarkerId ? { borderColor: 'var(--warning)' } : undefined}>
                             <option value="">Not matched (keep lab's name)</option>
                             <option value="__new">Create a new marker for this</option>
                             {cats.map((c) => <optgroup key={c} label={CATEGORY_LABELS[c] ?? c}>
                               {biomarkers.filter((b) => (b.household_id ? 'custom' : b.category) === c).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</optgroup>)}
                           </select></td>
-                        <td style={{ width: 90 }}><input className="num" value={r.valueText ?? (r.value ?? '')} onChange={(e) => { const n = parseNumber(e.target.value); setRow(i, { value: n, valueText: String(n) === e.target.value.trim() ? null : e.target.value }) }} /></td>
-                        <td style={{ width: 90 }}><input value={r.unit} onChange={(e) => setRow(i, { unit: e.target.value })} /></td>
-                        <td style={{ width: 80 }}><input className="num" value={r.refLow ?? ''} onChange={(e) => setRow(i, { refLow: e.target.value === '' ? null : parseNumber(e.target.value) })} /></td>
-                        <td style={{ width: 80 }}><input className="num" value={r.refHigh ?? ''} onChange={(e) => setRow(i, { refHigh: e.target.value === '' ? null : parseNumber(e.target.value) })} /></td>
-                        <td style={{ width: 140 }}><input type="date" value={r.date} onChange={(e) => setRow(i, { date: e.target.value })} /></td>
+                        <td style={{ width: 88 }}><input className="num" value={r.valueText ?? (r.value ?? '')} onChange={(e) => { const n = parseNumber(e.target.value); setRow(i, { value: n, valueText: String(n) === e.target.value.trim() ? null : e.target.value }) }} /></td>
+                        <td style={{ width: 88 }}><input value={r.unit} onChange={(e) => setRow(i, { unit: e.target.value })} /></td>
+                        <td style={{ width: 78 }}><input className="num" value={r.refLow ?? ''} onChange={(e) => setRow(i, { refLow: e.target.value === '' ? null : parseNumber(e.target.value) })} /></td>
+                        <td style={{ width: 78 }}><input className="num" value={r.refHigh ?? ''} onChange={(e) => setRow(i, { refHigh: e.target.value === '' ? null : parseNumber(e.target.value) })} /></td>
+                        <td style={{ width: 142 }}><input type="date" value={r.date} onChange={(e) => setRow(i, { date: e.target.value })} /></td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             )}
-            {draft.variants.length > 0 && <p className="small">{draft.variants.length} genetic finding{draft.variants.length === 1 ? '' : 's'} will be added to the Genetics page: {draft.variants.slice(0, 8).map((v) => v.gene ?? v.rsid).join(', ')}</p>}
+            {draft.variants.length > 0 && <p className="small" style={{ marginTop: 10 }}>{draft.variants.length} genetic finding{draft.variants.length === 1 ? '' : 's'} will be added to the Genetics page: {draft.variants.slice(0, 8).map((v) => v.gene ?? v.rsid).join(', ')}</p>}
             {err && <div className="err">{err}</div>}
-            <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
-              <button onClick={() => { setDraft(null); setErr('') }}>Discard</button>
-              <button className="primary" disabled={!!busy || included.some((r) => !r.name.trim())} onClick={save}>{busy || `Save to ${person.display_name}'s record`}</button>
+          </div>
+
+          <div className="sticky-bar">
+            <div className="small muted">
+              Ready to save <b style={{ color: 'var(--ink)' }}>{included.length}</b> result{included.length === 1 ? '' : 's'} for <b style={{ color: 'var(--ink)' }}>{person.display_name}</b>
+            </div>
+            <div className="row">
+              <button type="button" onClick={() => { setDraft(null); setErr('') }}>Discard</button>
+              <button type="button" className="primary" disabled={!!busy || included.some((r) => !r.name.trim())} onClick={save}>
+                {busy || `Save to ${person.display_name}'s record`}
+              </button>
             </div>
           </div>
         </>

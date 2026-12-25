@@ -56,8 +56,12 @@ export function AiAccessPage() {
   if (!person) return null
   return (
     <div>
-      <h1>AI access</h1>
-      <div className="muted" style={{ marginBottom: 14 }}>Let an AI tool read this record. AI tools can never change it.</div>
+      <div className="page-head">
+        <div>
+          <h1>AI access</h1>
+          <div className="muted">Let an AI tool read this record. AI tools can never change it.</div>
+        </div>
+      </div>
       {err && <div className="err" style={{ marginBottom: 12 }}>{err}</div>}
 
       {isAdmin && (
@@ -75,7 +79,11 @@ export function AiAccessPage() {
                   </td>
                   <td className="small">{fmtDate(c.expires_at)}</td>
                   <td className="small">{c.last_used_at ? fmtTime(c.last_used_at) : 'Never'}</td>
-                  <td className="small">{stateOf(c)}</td>
+                  <td className="small">
+                    <span className={`badge ${stateOf(c) === 'Active' ? 'badge-good' : stateOf(c) === 'Revoked' ? 'badge-critical' : 'badge-warning'}`}>
+                      {stateOf(c)}
+                    </span>
+                  </td>
                   <td><div className="row actions"><button className="link small" onClick={() => setLogFor(c)}>Activity</button>
                     {stateOf(c) === 'Active' && <button className="link small danger" onClick={() => void revoke(c)}>Revoke</button>}</div></td>
                 </tr>

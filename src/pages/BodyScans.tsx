@@ -2,15 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import type { DexaRegion, DexaRegionKey, HealthEvent, Note } from '../lib/types'
+import { CardSkeleton } from '../components/Skeleton'
 import { TrendChart } from '../components/TrendChart'
 
 type MetricKey = 'fat_pct' | 'fat_lb' | 'lean_lb' | 'bmd_g_cm2' | 'volume_cm3'
-const METRICS: Record<MetricKey, { label: string; unit: string; color: string; digits: number }> = {
-  fat_pct: { label: 'Fat %', unit: '%', color: 'var(--s2)', digits: 1 },
-  fat_lb: { label: 'Fat mass', unit: 'lb', color: 'var(--s2)', digits: 1 },
+const METRICS: Record<MetricKey, { label: string; unit: string; color: string; digits: number; lowerIsBetter?: boolean }> = {
+  fat_pct: { label: 'Fat %', unit: '%', color: 'var(--s2)', digits: 1, lowerIsBetter: true },
+  fat_lb: { label: 'Fat mass', unit: 'lb', color: 'var(--s2)', digits: 1, lowerIsBetter: true },
   lean_lb: { label: 'Lean mass', unit: 'lb', color: 'var(--s1)', digits: 1 },
   bmd_g_cm2: { label: 'Bone density', unit: 'g/cm²', color: 'var(--s7)', digits: 3 },
-  volume_cm3: { label: 'Volume', unit: 'cm³', color: 'var(--s2)', digits: 0 },
+  volume_cm3: { label: 'Volume', unit: 'cm³', color: 'var(--s2)', digits: 0, lowerIsBetter: true },
 }
 type SectionKey = 'total' | 'arms' | 'legs' | 'trunk' | 'android' | 'gynoid' | 'visceral'
 const SECTIONS: { key: SectionKey; title: string; blurb: string; sides?: [DexaRegionKey, DexaRegionKey]; metrics: MetricKey[] }[] = [
@@ -22,7 +23,6 @@ const SECTIONS: { key: SectionKey; title: string; blurb: string; sides?: [DexaRe
   { key: 'gynoid', title: 'Hips', blurb: 'The "gynoid" region, hips and upper thighs. Overlaps the trunk and legs.', metrics: ['fat_pct', 'fat_lb', 'lean_lb'] },
   { key: 'visceral', title: 'Visceral fat', blurb: 'Fat around the organs, inside the abdomen.', metrics: ['fat_lb', 'volume_cm3'] },
 ]
-/** Percentile keys saved with each scan, by section and metric. */
 const PERCENTILE: Partial<Record<SectionKey, Partial<Record<MetricKey, string>>>> = {
   total: { fat_pct: 'fat_pct', bmd_g_cm2: 'bmd' }, visceral: { fat_lb: 'vat_kg' },
 }
@@ -52,6 +52,7 @@ export function BodyScansPage() {
   const [loaded, setLoaded] = useState(false)
   const [err, setErr] = useState('')
   const [picked, setPicked] = useState<{ from: string; to: string } | null>(null)
+  const [activeRegion, setActiveRegion] = useState<SectionKey>('total')
 
   const load = useCallback(async () => {
     if (!person) return
@@ -72,12 +73,28 @@ export function BodyScansPage() {
     .filter((s) => s.regions.size > 0)
     .sort((a, b) => a.event.occurred_on.localeCompare(b.event.occurred_on)), [events, regions])
 
-  if (!person || !loaded) return null
+  useEffect(() => {
+    if (!loaded || !scans.length) return
+    const els = SECTIONS.map((s) => document.getElementById(s.key)).filter((el): el is HTMLElement => !!el)
+    if (!els.length) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        const vis = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)
+        if (vis[0]?.target.id) setActiveRegion(vis[0].target.id as SectionKey)
+      },
+      { rootMargin: '-120px 0px -55% 0px', threshold: 0.05 },
+    )
+    els.forEach((el) => io.observe(el))
+    return () => io.disconnect()
+  }, [loaded, scans.length])
+
+  if (!person) return null
+  if (!loaded) return <CardSkeleton rows={6} />
   if (!scans.length) return (
     <div>
-      <h1>Body scans</h1>
+      <div className="page-head"><div><h1>Body scans</h1></div></div>
       {err ? <div className="err">Could not load scans: {err}</div>
-        : <div className="card" style={{ marginTop: 14 }}><h2>No scans yet</h2><p className="muted">DEXA scans with a body-region breakdown for {person.display_name} will show up here.</p></div>}
+        : <div className="card" style={{ padding: '28px 24px', textAlign: 'center' }}><h2>No scans yet</h2><p className="muted">DEXA scans with a body-region breakdown for {person.display_name} will show up here.</p></div>}
     </div>
   )
 
@@ -91,20 +108,28 @@ export function BodyScansPage() {
 
   return (
     <div>
-      <h1>Body scans</h1>
-      <div className="muted">{scans.length} DEXA {scans.length === 1 ? 'scan' : 'scans'} for {person.display_name}, {fmtDate(first.event.occurred_on)}{scans.length > 1 ? ` to ${fmtDate(last.event.occurred_on)}` : ''}.</div>
+      <div className="page-head" style={{ marginBottom: 12 }}>
+        <div>
+          <h1>Body scans</h1>
+          <div className="muted">{scans.length} DEXA {scans.length === 1 ? 'scan' : 'scans'} for {person.display_name}, {fmtDate(first.event.occurred_on)}{scans.length > 1 ? ` to ${fmtDate(last.event.occurred_on)}` : ''}.</div>
+        </div>
+      </div>
 
       <div className="comparebar">
-        <div className="row" style={{ marginBottom: 8 }}>
+        <div className="row" style={{ marginBottom: 10 }}>
           <span className="small muted">Compare</span>
           <select aria-label="Earlier scan" value={from.event.id} onChange={(e) => compare(byId(e.target.value)!, to)}>{options}</select>
           <span className="small muted">with</span>
           <select aria-label="Later scan" value={to.event.id} onChange={(e) => compare(from, byId(e.target.value)!)}>{options}</select>
-          {scans.length > 1 && <button className={`chip ${isPair(prev, last) ? 'on' : ''}`} onClick={() => compare(prev, last)}>Last two scans</button>}
-          {scans.length > 2 && <button className={`chip ${isPair(first, last) ? 'on' : ''}`} onClick={() => compare(first, last)}>First to latest</button>}
+          {scans.length > 1 && <button type="button" className={`chip ${isPair(prev, last) ? 'on' : ''}`} onClick={() => compare(prev, last)}>Last two scans</button>}
+          {scans.length > 2 && <button type="button" className={`chip ${isPair(first, last) ? 'on' : ''}`} onClick={() => compare(first, last)}>First to latest</button>}
         </div>
         <nav className="regionnav" aria-label="Body regions">
-          {SECTIONS.map((s) => <a key={s.key} href={`#${s.key}`}>{s.title}</a>)}
+          {SECTIONS.map((s) => (
+            <a key={s.key} href={`#${s.key}`} className={activeRegion === s.key ? 'active' : undefined} onClick={() => setActiveRegion(s.key)}>
+              {s.title}
+            </a>
+          ))}
         </nav>
       </div>
 
@@ -128,27 +153,33 @@ function Overview({ from, to }: { from: Scan; to: Scan }) {
     if (d == null) return <span className="muted">–</span>
     const width = (Math.abs(d) / max) * 50
     return (
-      <div className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
-        <svg width="100%" height="14" style={{ flex: 1, minWidth: 28 }} aria-hidden="true">
-          <line x1="50%" x2="50%" y1="0" y2="14" stroke="var(--axis)" />
-          <rect x={`${d < 0 ? 50 - width : 50}%`} width={`${width}%`} y="2" height="10" rx="2" fill={color} />
+      <div className="row" style={{ flexWrap: 'nowrap', gap: 8 }}>
+        <svg width="100%" height="16" style={{ flex: 1, minWidth: 36 }} aria-hidden="true">
+          <rect x="0" y="6" width="100%" height="4" rx="2" fill="var(--surface-2)" />
+          <line x1="50%" x2="50%" y1="0" y2="16" stroke="var(--axis)" />
+          <rect x={`${d < 0 ? 50 - width : 50}%`} width={`${width}%`} y="3" height="10" rx="3" fill={color} />
         </svg>
-        <span className="num small" style={{ width: 66, textAlign: 'right' }}>{signed(d, 1)}{Number(d.toFixed(1)) === 0 ? '' : ' lb'}</span>
+        <span className="num small" style={{ width: 70, textAlign: 'right', fontWeight: 500 }}>
+          {signed(d, 1)}{Number(d.toFixed(1)) === 0 ? '' : ' lb'}
+        </span>
       </div>
     )
   }
   return (
     <div className="card">
-      <h2>Where it changed</h2>
-      <div className="muted small" style={{ marginBottom: 6 }}>{fmtDate(from.event.occurred_on)} to {fmtDate(to.event.occurred_on)}. Bars to the right are gains, to the left are losses.</div>
+      <div className="row between" style={{ marginBottom: 4 }}>
+        <h2 style={{ margin: 0 }}>Where it changed</h2>
+        <span className="xs muted num">{fmtDate(from.event.occurred_on)} → {fmtDate(to.event.occurred_on)}</span>
+      </div>
+      <div className="muted xs" style={{ marginBottom: 10 }}>Bars to the right are gains; bars to the left are losses.</div>
       <div className="scroll">
         <table>
-          <thead><tr><th style={{ width: 84 }}>Region</th>
-            <th><i className="dot" style={{ background: 'var(--s2)' }} /> Fat</th>
-            <th><i className="dot" style={{ background: 'var(--s1)' }} /> Lean mass</th></tr></thead>
+          <thead><tr><th style={{ width: 92 }}>Region</th>
+            <th><i className="dot" style={{ background: 'var(--s2)', marginRight: 5 }} /> Fat</th>
+            <th><i className="dot" style={{ background: 'var(--s1)', marginRight: 5 }} /> Lean mass</th></tr></thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.key}><td><a href={`#${r.section}`}>{r.label}</a></td><td>{bar(r.fat, 'var(--s2)')}</td><td>{bar(r.lean, 'var(--s1)')}</td></tr>
+              <tr key={r.key}><td><a href={`#${r.section}`} style={{ fontWeight: 500 }}>{r.label}</a></td><td>{bar(r.fat, 'var(--s2)')}</td><td>{bar(r.lean, 'var(--s1)')}</td></tr>
             ))}
           </tbody>
         </table>
@@ -172,12 +203,12 @@ function Section({ section, scans, from, to, notes, personId, sex, reload }: {
 
   return (
     <section className="card region" id={section.key}>
-      <div className="row between" style={{ marginBottom: 12 }}>
-        <div><h2 style={{ margin: 0 }}>{section.title}</h2><div className="muted small">{section.blurb}</div></div>
+      <div className="row between" style={{ marginBottom: 14 }}>
+        <div><h2 style={{ margin: 0 }}>{section.title}</h2><div className="muted xs">{section.blurb}</div></div>
         {section.sides && (
           <div className="row" style={{ gap: 6 }}>
             {([[section.key, 'Both'], [section.sides[0], 'Left'], [section.sides[1], 'Right']] as [DexaRegionKey, string][]).map(([k, l]) => (
-              <button key={k} className={`chip ${side === k ? 'on' : ''}`} aria-pressed={side === k} onClick={() => setSide(k)}>{l}</button>
+              <button type="button" key={k} className={`chip ${side === k ? 'on' : ''}`} aria-pressed={side === k} onClick={() => setSide(k)}>{l}</button>
             ))}
           </div>
         )}
@@ -189,38 +220,48 @@ function Section({ section, scans, from, to, notes, personId, sex, reload }: {
           const a = val(from, k), b = val(to, k)
           const pk = PERCENTILE[section.key]?.[k]
           const pct = pk ? details.percentiles?.[pk] : undefined
+          const diff = !same && a != null && b != null ? b - a : null
+          const diffZero = diff != null && Number(Math.abs(diff).toFixed(digits)) === 0
+          const goodDelta = diff != null && !diffZero && (M.lowerIsBetter ? diff < 0 : diff > 0)
           return (
             <div className="metric" key={k}>
-              <div className="muted small">{M.label}</div>
-              <div><span className="big num">{b == null ? '–' : b.toFixed(digits)}</span> <span className="muted">{M.unit}</span></div>
-              <div className="small num" style={{ minHeight: 20 }}>
-                {!same && a != null && b != null && <>{signed(b - a, digits)} <span className="muted">from {a.toFixed(digits)}</span></>}
+              <div className="eyebrow">{M.label}</div>
+              <div style={{ marginTop: 4 }}><span className="big num">{b == null ? '–' : b.toFixed(digits)}</span> <span className="muted small">{M.unit}</span></div>
+              <div className="xs num" style={{ minHeight: 24, marginTop: 4, marginBottom: 4 }}>
+                {diff != null && (
+                  <span className="row" style={{ gap: 6 }}>
+                    <span className={`badge ${diffZero ? '' : goodDelta ? 'badge-good' : 'badge-warning'}`} style={{ padding: '1px 7px', fontSize: 11.5 }}>
+                      {signed(diff, digits)}
+                    </span>
+                    <span className="muted">from {a!.toFixed(digits)}</span>
+                  </span>
+                )}
               </div>
               <TrendChart label={`${section.title} ${M.label}`} unit={M.unit} color={M.color} fmt={(n) => n.toFixed(digits)}
                 fromId={from.event.id} toId={to.event.id} hoverId={hoverId} onHover={setHoverId}
                 points={scans.flatMap((s) => { const v = val(s, k); return v == null ? [] : [{ id: s.event.id, date: s.event.occurred_on, value: v }] })} />
-              {pct != null && ages && <div className="muted small">{ordinal(pct)} percentile for {group} {ages[0]}–{ages[1]}</div>}
+              {pct != null && ages && <div className="muted xs" style={{ marginTop: 4 }}>{ordinal(pct)} percentile for {group} {ages[0]}–{ages[1]}</div>}
             </div>
           )
         })}
       </div>
 
       {section.sides && (
-        <div className="scroll" style={{ marginTop: 14 }}>
+        <div className="scroll" style={{ marginTop: 16 }}>
           <table>
-            <thead><tr><th>Left and right, {fmtDate(to.event.occurred_on)}</th>{section.metrics.map((k) => <th key={k}>{METRICS[k].label}{METRICS[k].unit === '%' ? '' : ` (${METRICS[k].unit})`}</th>)}</tr></thead>
+            <thead><tr><th>Left and right · {fmtDate(to.event.occurred_on)}</th>{section.metrics.map((k) => <th key={k}>{METRICS[k].label}{METRICS[k].unit === '%' ? '' : ` (${METRICS[k].unit})`}</th>)}</tr></thead>
             <tbody>
               {section.sides.map((r, i) => (
-                <tr key={r}><td>{i ? 'Right' : 'Left'}</td>{section.metrics.map((k) => <td key={k} className="num">{val(to, k, r)?.toFixed(METRICS[k].digits) ?? '–'}</td>)}</tr>
+                <tr key={r}><td><b>{i ? 'Right' : 'Left'}</b></td>{section.metrics.map((k) => <td key={k} className="num">{val(to, k, r)?.toFixed(METRICS[k].digits) ?? '–'}</td>)}</tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
 
-      <div className="row" style={{ marginTop: 12 }}>
-        <button className={`chip ${open === 'table' ? 'on' : ''}`} aria-expanded={open === 'table'} onClick={() => setOpen(open === 'table' ? 'none' : 'table')}>All scans</button>
-        <button className={`chip ${open === 'notes' ? 'on' : ''}`} aria-expanded={open === 'notes'} onClick={() => setOpen(open === 'notes' ? 'none' : 'notes')}>Notes{notes.length ? ` (${notes.length})` : ''}</button>
+      <div className="row" style={{ marginTop: 14 }}>
+        <button type="button" className={`chip ${open === 'table' ? 'on' : ''}`} aria-expanded={open === 'table'} onClick={() => setOpen(open === 'table' ? 'none' : 'table')}>All scans</button>
+        <button type="button" className={`chip ${open === 'notes' ? 'on' : ''}`} aria-expanded={open === 'notes'} onClick={() => setOpen(open === 'notes' ? 'none' : 'notes')}>Notes{notes.length ? ` (${notes.length})` : ''}</button>
       </div>
       {open === 'table' && (
         <div className="scroll" style={{ marginTop: 10 }}>
@@ -228,8 +269,8 @@ function Section({ section, scans, from, to, notes, personId, sex, reload }: {
             <thead><tr><th>Scan</th>{section.metrics.map((k) => <th key={k}>{METRICS[k].label}{METRICS[k].unit === '%' ? '' : ` (${METRICS[k].unit})`}</th>)}</tr></thead>
             <tbody>
               {[...scans].reverse().map((s) => (
-                <tr key={s.event.id} style={s === from || s === to ? { background: 'var(--wash)' } : undefined}>
-                  <td className="small">{fmtDate(s.event.occurred_on)}</td>
+                <tr key={s.event.id} style={s === from || s === to ? { background: 'var(--accent-soft)' } : undefined}>
+                  <td className="small num">{fmtDate(s.event.occurred_on)}</td>
                   {section.metrics.map((k) => <td key={k} className="num">{val(s, k)?.toFixed(digitsFor(section.key, k)) ?? '–'}</td>)}
                 </tr>
               ))}
@@ -262,23 +303,23 @@ function RegionNotes({ region, title, notes, scans, to, personId, reload }: {
     void reload()
   }
   return (
-    <div style={{ marginTop: 10 }}>
+    <div style={{ marginTop: 12 }}>
       <div className="row" style={{ marginBottom: 8 }}>
-        <button className={`chip ${onScan ? '' : 'on'}`} onClick={() => setOnScan(false)}>In general</button>
-        <button className={`chip ${onScan ? 'on' : ''}`} onClick={() => setOnScan(true)}>About the {fmtDate(to.event.occurred_on)} scan</button>
+        <button type="button" className={`chip ${onScan ? '' : 'on'}`} onClick={() => setOnScan(false)}>In general</button>
+        <button type="button" className={`chip ${onScan ? 'on' : ''}`} onClick={() => setOnScan(true)}>About the {fmtDate(to.event.occurred_on)} scan</button>
       </div>
       <textarea aria-label={`Note about ${title}`} value={body} onChange={(e) => setBody(e.target.value)} placeholder="What was going on around this scan?" />
-      <div className="row" style={{ marginTop: 8 }}><button className="primary" disabled={!body.trim()} onClick={add}>Add note</button></div>
+      <div className="row" style={{ marginTop: 8 }}><button type="button" className="primary" disabled={!body.trim()} onClick={add}>Add note</button></div>
       {err && <div className="err">{err}</div>}
       {notes.map((n) => {
         const scan = scans.find((s) => s.event.id === n.event_id)
         return (
-          <div key={n.id} style={{ padding: '8px 0', borderTop: '1px solid var(--grid)', marginTop: 8 }}>
+          <div key={n.id} style={{ padding: '10px 0', borderTop: '1px solid var(--grid)', marginTop: 8 }}>
             <div className="row between">
-              <span className="muted small">{scan ? `On the ${fmtDate(scan.event.occurred_on)} scan` : `General · ${fmtDate(n.noted_on)}`}</span>
-              <button className="link small" onClick={() => remove(n)}>Delete</button>
+              <span className="muted xs">{scan ? `On the ${fmtDate(scan.event.occurred_on)} scan` : `General · ${fmtDate(n.noted_on)}`}</span>
+              <button type="button" className="link xs danger" onClick={() => remove(n)}>Delete</button>
             </div>
-            <div className="pre">{n.body}</div>
+            <div className="pre small" style={{ marginTop: 3 }}>{n.body}</div>
           </div>
         )
       })}

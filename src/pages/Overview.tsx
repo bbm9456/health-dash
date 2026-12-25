@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { AlertTriangle, ArrowRight, CalendarCheck2, CheckCircle2, Clock, Upload } from 'lucide-react'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import { AREAS, summarize } from '../lib/areas'
 import { changeSummary, changeText, schedulesOf } from '../lib/interventions'
-import { currentTarget, latestRows, type Row } from '../lib/series'
+import { currentTarget, latestRows, needsAttention, type Row } from '../lib/series'
 import { EVENT_LABELS, type HealthEvent, type Intervention, type Measurement, type Target } from '../lib/types'
 import { AreaTile } from '../components/AreaTile'
+import { TilesSkeleton } from '../components/Skeleton'
 import { TargetForm } from '../components/TargetForm'
 import { laneFor } from '../components/TimelineChart'
 import { TimelineStrip } from '../components/TimelineStrip'
@@ -46,10 +48,8 @@ export function OverviewPage() {
 
   const now = today()
   const from = `${Number(now.slice(0, 4)) - STRIP_YEARS}${now.slice(4)}`
-  const tiles = useMemo(() => {
-    const rows = latestRows(meas, targets, biomarkers, conversions)
-    return AREAS.map((area) => ({ area, summary: summarize(area, rows, now) }))
-  }, [meas, targets, biomarkers, conversions, now])
+  const rows = useMemo(() => latestRows(meas, targets, biomarkers, conversions), [meas, targets, biomarkers, conversions])
+  const tiles = useMemo(() => AREAS.map((area) => ({ area, summary: summarize(area, rows, now) })), [rows, now])
   const schedules = useMemo(() => schedulesOf(interventions), [interventions])
   const recent = useMemo(() => [
     ...events.map((e) => ({ key: e.id, date: e.occurred_on, label: EVENT_LABELS[e.event_type], color: laneFor(e.event_type).color, text: e.title })),
@@ -59,39 +59,147 @@ export function OverviewPage() {
     }))),
   ].filter((x) => x.date >= from && x.date <= now).sort((a, b) => b.date.localeCompare(a.date)).slice(0, RECENT), [events, schedules, from, now])
 
-  if (!person || !loaded) return null
+  const stats = useMemo(() => {
+    const inRange = rows.filter((r) => r.status.status === 'on_target' || r.status.status === 'in_range').length
+    const attention = rows.filter((r) => needsAttention(r.status)).length
+    const overdue = new Set(tiles.flatMap((t) => t.summary.overdue.map((r) => r.b.id))).size
+    const latestDate = rows.map((r) => r.last.m.measured_on).sort().at(-1) ?? null
+    return { total: rows.length, inRange, attention, overdue, latestDate }
+  }, [rows, tiles])
+
+  if (!person) return null
+  if (!loaded) return <TilesSkeleton />
+
   const empty = !meas.length && !events.length && !interventions.length
   return (
     <div>
-      <div style={{ marginBottom: 14 }}><h1>{person.display_name}'s health overview</h1><div className="muted">Each area leads with the marker furthest outside its range.</div></div>
+      <div className="page-head">
+        <div>
+          <h1>{person.display_name}'s health overview</h1>
+          <div className="muted">Each area leads with the marker furthest outside its range.</div>
+        </div>
+        <Link to="/import">
+          <button type="button" className="primary"><Upload size={15} /> Import results</button>
+        </Link>
+      </div>
+
       {err ? <div className="err">Could not load the overview: {err}</div> : empty ? (
-        <div className="card">
-          <h2>Nothing here yet</h2>
-          <p className="muted">Start by <Link to="/import">importing a lab report or spreadsheet</Link>, or add a visit or supplement on the <Link to="/timeline">timeline</Link>.</p>
+        <div className="card" style={{ padding: '32px 28px', textAlign: 'center' }}>
+          <h2 style={{ marginBottom: 6 }}>Nothing here yet</h2>
+          <p className="muted" style={{ maxWidth: 440, margin: '0 auto 16px' }}>
+            Start by importing a lab report, DEXA scan, or spreadsheet, or add a doctor visit or supplement on the timeline.
+          </p>
+          <div className="row" style={{ justifyContent: 'center' }}>
+            <Link to="/import"><button type="button" className="primary"><Upload size={15} /> Import a report</button></Link>
+            <Link to="/timeline"><button type="button">Open timeline</button></Link>
+          </div>
         </div>
       ) : (
         <>
+          {stats.total > 0 && (
+            <div className="kpi-strip">
+              <div className="kpi-card">
+                <div className="kpi-icon" style={{ background: 'var(--good-bg)', color: 'var(--good-ink)' }}>
+                  <CheckCircle2 size={18} />
+                </div>
+                <div>
+                  <div className="eyebrow">In range</div>
+                  <div className="kpi-val num">{stats.inRange} <span className="small muted" style={{ fontWeight: 500 }}>/ {stats.total}</span></div>
+                </div>
+              </div>
+
+              <Link to="/biomarkers?sort=status" style={{ textDecoration: 'none', color: 'inherit' }}>
+                <div className="kpi-card" style={{ height: '100%' }}>
+                  <div
+                    className="kpi-icon"
+                    style={{
+                      background: stats.attention > 0 ? 'var(--warning-bg)' : 'var(--surface-2)',
+                      color: stats.attention > 0 ? 'var(--warning-ink)' : 'var(--ink-3)',
+                    }}
+                  >
+                    <AlertTriangle size={18} />
+                  </div>
+                  <div>
+                    <div className="eyebrow">Needs attention</div>
+                    <div className="kpi-val num">{stats.attention}</div>
+                  </div>
+                </div>
+              </Link>
+
+              <div className="kpi-card">
+                <div
+                  className="kpi-icon"
+                  style={{
+                    background: stats.overdue > 0 ? 'var(--moderate-bg)' : 'var(--surface-2)',
+                    color: stats.overdue > 0 ? 'var(--moderate-ink)' : 'var(--ink-3)',
+                  }}
+                >
+                  <Clock size={18} />
+                </div>
+                <div>
+                  <div className="eyebrow">Overdue checks</div>
+                  <div className="kpi-val num">{stats.overdue}</div>
+                </div>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-icon" style={{ background: 'var(--accent-soft)', color: 'var(--accent-ink)' }}>
+                  <CalendarCheck2 size={18} />
+                </div>
+                <div>
+                  <div className="eyebrow">Latest result</div>
+                  <div className="kpi-val num" style={{ fontSize: 16.5 }}>{stats.latestDate ? fmtDate(stats.latestDate) : '–'}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="tiles">
             {tiles.map(({ area, summary }) => <AreaTile key={area.key} area={area} summary={summary} onSetRange={setRangeFor} />)}
           </div>
+
           <div className="card">
-            <div className="row between" style={{ marginBottom: 10 }}><h2 style={{ margin: 0 }}>Last {STRIP_YEARS} years</h2><Link className="small" to="/timeline">Open timeline</Link></div>
+            <div className="row between" style={{ marginBottom: 14 }}>
+              <div>
+                <h2 style={{ margin: 0 }}>Last {STRIP_YEARS} years</h2>
+                <div className="muted xs">Labs, scans, visits, and supplement schedule changes</div>
+              </div>
+              <Link className="row small" style={{ gap: 4, fontWeight: 500 }} to="/timeline">
+                Open timeline <ArrowRight size={14} />
+              </Link>
+            </div>
             <TimelineStrip events={events} schedules={schedules} from={from} />
-            <div style={{ marginTop: 10 }}>
+            <div style={{ marginTop: 14 }}>
               {recent.map((x) => (
-                <div className="feed-item small" style={{ padding: '7px 0' }} key={x.key}>
+                <div className="feed-item small" style={{ padding: '9px 0' }} key={x.key}>
                   <div className="muted num">{fmtDate(x.date)}</div>
-                  <div className="row" style={{ gap: 8 }}><span className="badge"><i className="dot" style={{ background: x.color }} />{x.label}</span>{x.text}</div>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span className="badge"><i className="dot" style={{ background: x.color }} />{x.label}</span>
+                    <span style={{ fontWeight: 500 }}>{x.text}</span>
+                  </div>
                 </div>
               ))}
               {!recent.length && <p className="muted small">Nothing recorded in this period.</p>}
             </div>
           </div>
-          <p className="muted small">Tiles use each area's main markers; the <Link to="/biomarkers">Biomarkers page</Link> has everything. Overdue means a main marker was last tested over a year ago. That is a simple reminder, not medical advice.</p>
+
+          <p className="muted xs">
+            Tiles use each area's main markers; the <Link to="/biomarkers">Biomarkers page</Link> has everything. Overdue means a main marker was last tested over a year ago. That is a simple reminder, not medical advice.
+          </p>
         </>
       )}
-      {rangeFor && <TargetForm biomarkerId={rangeFor.b.id} name={rangeFor.b.short_name ?? rangeFor.b.name} unit={rangeFor.b.canonical_unit} current={currentTarget(targets, rangeFor.b.id)}
-        history={targets.filter((t) => t.biomarker_id === rangeFor.b.id)} onClose={() => setRangeFor(null)} onSaved={load} />}
+
+      {rangeFor && (
+        <TargetForm
+          biomarkerId={rangeFor.b.id}
+          name={rangeFor.b.short_name ?? rangeFor.b.name}
+          unit={rangeFor.b.canonical_unit}
+          current={currentTarget(targets, rangeFor.b.id)}
+          history={targets.filter((t) => t.biomarker_id === rangeFor.b.id)}
+          onClose={() => setRangeFor(null)}
+          onSaved={load}
+        />
+      )}
     </div>
   )
 }

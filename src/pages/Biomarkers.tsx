@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowDown, ArrowUp, ArrowUpDown, Search, SlidersHorizontal, Upload } from 'lucide-react'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, useApp } from '../lib/app'
 import { CATEGORY_LABELS, type Biomarker, type Measurement, type Target } from '../lib/types'
+import { RangeGauge } from '../components/RangeGauge'
 import { Sparkline } from '../components/SeriesChart'
-import { StatusBadge } from '../components/StatusBadge'
+import { CardSkeleton } from '../components/Skeleton'
+import { StatusBadge, statusColor } from '../components/StatusBadge'
 import { TargetForm } from '../components/TargetForm'
 import { currentTarget, latestRows, needsAttention, rangeText, type Row } from '../lib/series'
 import { AREAS, inArea } from '../lib/areas'
@@ -43,7 +46,6 @@ export function BiomarkersPage() {
   const [loaded, setLoaded] = useState(false)
 
   const [rangeFor, setRangeFor] = useState<Biomarker | null>(null)
-  // Kept in the address so going into a marker and back doesn't lose the order.
   const [params, setParams] = useSearchParams()
   const sortKey = SORT_KEYS.find((k) => k === params.get('sort')) ?? null
   const asc = params.get('dir') === 'asc'
@@ -84,8 +86,9 @@ export function BiomarkersPage() {
     : [...new Set(shown.map((r) => catOf(r.b)))].map((c) => ({ key: c, title: CATEGORY_LABELS[c] ?? c, rows: shown.filter((r) => catOf(r.b) === c) }))
   const sortHead = (key: SortKey, label: string) => (
     <th aria-sort={sortKey === key ? (asc ? 'ascending' : 'descending') : undefined}>
-      <button className="sorthead" onClick={() => setSort(key, sortKey === key && !asc)}>
-        {label} <span aria-hidden="true">{sortKey === key ? (asc ? '↑' : '↓') : '↕'}</span>
+      <button type="button" className="sorthead" onClick={() => setSort(key, sortKey === key && !asc)}>
+        {label}
+        {sortKey === key ? (asc ? <ArrowUp size={12} aria-hidden="true" /> : <ArrowDown size={12} aria-hidden="true" />) : <ArrowUpDown size={12} style={{ opacity: 0.5 }} aria-hidden="true" />}
       </button>
     </th>
   )
@@ -94,66 +97,141 @@ export function BiomarkersPage() {
   if (!person) return null
   return (
     <div>
-      <div className="row between" style={{ marginBottom: 14 }}>
-        <div><h1>Biomarkers</h1><div className="muted">Labs, DEXA and vitals for {person.display_name}, latest value and trend.</div></div>
-        <Link to="/import"><button className="primary">Import results</button></Link>
+      <div className="page-head">
+        <div>
+          <h1>Biomarkers</h1>
+          <div className="muted">Labs, DEXA, and vitals for {person.display_name} — latest value, range position, and trend.</div>
+        </div>
+        <Link to="/import"><button type="button" className="primary"><Upload size={15} /> Import results</button></Link>
       </div>
-      {loaded && allRows.length === 0 ? (
-        <div className="card"><h2>No results yet</h2><p className="muted"><Link to="/import">Import a lab report, DEXA report or spreadsheet</Link> to see trends here.</p></div>
+
+      {!loaded ? (
+        <CardSkeleton rows={7} />
+      ) : allRows.length === 0 ? (
+        <div className="card" style={{ padding: '32px 24px', textAlign: 'center' }}>
+          <h2>No results yet</h2>
+          <p className="muted"><Link to="/import">Import a lab report, DEXA report, or spreadsheet</Link> to see trends here.</p>
+        </div>
       ) : (
         <>
-          <div className="row" style={{ marginBottom: 12 }}>
-            <input style={{ maxWidth: 260 }} placeholder="Search markers" value={q} onChange={(e) => setQ(e.target.value)} />
-            <select aria-label="Health area" style={{ width: 'auto' }} value={area?.key ?? ''}
-              onChange={(e) => { const v = e.target.value; setParams((p) => { if (v) p.set('area', v); else p.delete('area'); return p }, { replace: true }) }}>
+          <div className="toolbar">
+            <div className="input-icon" style={{ flex: '1 1 210px', maxWidth: 280 }}>
+              <Search aria-hidden="true" />
+              <input placeholder="Search markers…" value={q} onChange={(e) => setQ(e.target.value)} />
+            </div>
+            <select
+              aria-label="Health area"
+              style={{ width: 'auto' }}
+              value={area?.key ?? ''}
+              onChange={(e) => { const v = e.target.value; setParams((p) => { if (v) p.set('area', v); else p.delete('area'); return p }, { replace: true }) }}
+            >
               <option value="">All areas</option>
               {AREAS.map((x) => <option key={x.key} value={x.key}>{x.title}</option>)}
             </select>
-            <button className={`chip ${only === 'all' ? 'on' : ''}`} onClick={() => setOnly('all')}>All {rows.length}</button>
-            <button className={`chip ${only === 'attention' ? 'on' : ''}`} onClick={() => setOnly('attention')}>Needs attention {attention}</button>
-            <select aria-label="Sort markers" style={{ width: 'auto', marginLeft: 'auto' }} value={sortKey ? `${sortKey}:${asc ? 'asc' : 'desc'}` : ''}
-              onChange={(e) => { const [k, d] = e.target.value.split(':'); setSort((k || null) as SortKey | null, d === 'asc') }}>
+            <button type="button" className={`chip ${only === 'all' ? 'on' : ''}`} onClick={() => setOnly('all')}>
+              All <span className="chip-count">{rows.length}</span>
+            </button>
+            <button type="button" className={`chip ${only === 'attention' ? 'on' : ''}`} onClick={() => setOnly('attention')}>
+              Needs attention <span className="chip-count">{attention}</span>
+            </button>
+            <select
+              aria-label="Sort markers"
+              style={{ width: 'auto', marginLeft: 'auto' }}
+              value={sortKey ? `${sortKey}:${asc ? 'asc' : 'desc'}` : ''}
+              onChange={(e) => { const [k, d] = e.target.value.split(':'); setSort((k || null) as SortKey | null, d === 'asc') }}
+            >
               <option value="">Grouped by type</option>
               {SORT_KEYS.flatMap((k) => (['desc', 'asc'] as const).map((d, i) => <option key={k + d} value={`${k}:${d}`}>{SORT_LABEL[k][i]}</option>))}
             </select>
           </div>
-          {loaded && shown.length === 0 && <div className="card muted">No markers match.</div>}
+
+          {shown.length === 0 && <div className="card muted">No markers match your filter.</div>}
+
           {groups.map((g) => (
             <div className="card" key={g.key}>
-              <h2>{g.title}</h2>
-              <div className="scroll"><table className="stack">
-                <thead><tr><th>Marker</th><th>Latest</th>{sortHead('change', 'Change')}<th>Trend</th><th>Range</th>{sortHead('status', 'Status')}{sortHead('date', 'Last tested')}</tr></thead>
-                <tbody>
-                  {g.rows.map(({ b, series, last, delta, pct, target, status }) => {
-                    const labRange = rangeText(last.refLow, last.refHigh, fmtNum)
-                    const sub = [b.short_name && b.short_name !== b.name ? b.name : '', sortKey ? CATEGORY_LABELS[catOf(b)] ?? catOf(b) : ''].filter(Boolean).join(' · ')
-                    return (
-                      <tr key={b.id} className="click" onClick={() => nav(`/biomarkers/${b.id}`)}>
-                        <td><Link to={`/biomarkers/${b.id}`} onClick={(e) => e.stopPropagation()}><b>{b.short_name ?? b.name}</b></Link>{sub && <div className="muted small">{sub}</div>}</td>
-                        <td className="num"><b>{fmtNum(last.value)}</b> <span className="muted small">{b.canonical_unit}</span></td>
-                        <td className="num muted small">{delta == null ? '' : delta === 0 ? 'No change' : <>
-                          {delta > 0 ? '+' : ''}{fmtNum(delta)}{pct != null && <div>{pct > 0 ? '+' : ''}{Math.abs(pct) < 10 ? +pct.toFixed(1) : pct.toFixed(0)}%</div>}</>}</td>
-                        <td><Sparkline values={series.map((p) => p.value)} lab={{ low: last.refLow, high: last.refHigh }}
-                          own={target && { low: target.target_low, high: target.target_high }} /></td>
-                        <td className="num small">
-                          {target && <div>Yours {rangeText(target.target_low, target.target_high, fmtNum)}</div>}
-                          <div className="muted">{labRange ? `Lab ${labRange}` : 'No lab range'}</div>
-                          <button className="link small" aria-label={`${target ? 'Edit' : 'Set'} your range for ${b.short_name ?? b.name}`}
-                            onClick={(e) => { e.stopPropagation(); setRangeFor(b) }}>{target ? 'Edit your range' : 'Set your range'}</button>
-                        </td>
-                        <td><StatusBadge a={status} /></td>
-                        <td className="muted small num">{fmtDate(last.m.measured_on)}</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table></div>
+              <div className="row between" style={{ marginBottom: 10 }}>
+                <h2 style={{ margin: 0 }}>{g.title}</h2>
+                <span className="xs muted num">{g.rows.length} {g.rows.length === 1 ? 'marker' : 'markers'}</span>
+              </div>
+              <div className="scroll">
+                <table className="stack">
+                  <thead>
+                    <tr>
+                      <th>Marker</th>
+                      <th>Latest</th>
+                      {sortHead('change', 'Change')}
+                      <th>Trend</th>
+                      <th>Range</th>
+                      {sortHead('status', 'Status')}
+                      {sortHead('date', 'Last tested')}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {g.rows.map(({ b, series, last, delta, pct, target, status }) => {
+                      const labRange = rangeText(last.refLow, last.refHigh, fmtNum)
+                      const own = target && { low: target.target_low, high: target.target_high }
+                      const lab = { low: last.refLow, high: last.refHigh }
+                      const sub = [b.short_name && b.short_name !== b.name ? b.name : '', sortKey ? CATEGORY_LABELS[catOf(b)] ?? catOf(b) : ''].filter(Boolean).join(' · ')
+                      return (
+                        <tr key={b.id} className="click" onClick={() => nav(`/biomarkers/${b.id}`)}>
+                          <td>
+                            <Link to={`/biomarkers/${b.id}`} onClick={(e) => e.stopPropagation()} style={{ color: 'var(--ink)' }}>
+                              <b>{b.short_name ?? b.name}</b>
+                            </Link>
+                            {sub && <div className="muted xs">{sub}</div>}
+                          </td>
+                          <td className="num" style={{ whiteSpace: 'nowrap' }}>
+                            <b style={{ fontSize: 15.5 }}>{fmtNum(last.value)}</b>{' '}
+                            <span className="muted xs">{b.canonical_unit}</span>
+                          </td>
+                          <td className="num muted small" style={{ whiteSpace: 'nowrap' }}>
+                            {delta == null ? '–' : delta === 0 ? 'No change' : (
+                              <>
+                                <span style={{ fontWeight: 500, color: 'var(--ink-2)' }}>{delta > 0 ? '+' : ''}{fmtNum(delta)}</span>
+                                {pct != null && <div className="xs muted">{pct > 0 ? '+' : ''}{Math.abs(pct) < 10 ? +pct.toFixed(1) : pct.toFixed(0)}%</div>}
+                              </>
+                            )}
+                          </td>
+                          <td>
+                            <Sparkline values={series.map((p) => p.value)} lab={lab} own={own} color={statusColor(status)} />
+                          </td>
+                          <td className="num xs">
+                            <div className="gauge-wrap">
+                              <RangeGauge value={last.value} lab={lab} own={own} status={status} />
+                              <div className="row between" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                                <div className="muted" style={{ lineHeight: 1.3 }}>
+                                  {target && <div style={{ color: 'var(--good-ink)', fontWeight: 500 }}>Yours {rangeText(target.target_low, target.target_high, fmtNum)}</div>}
+                                  <div>{labRange ? `Lab ${labRange}` : 'No lab range'}</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="link xs hover-reveal"
+                                  style={{ display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' }}
+                                  aria-label={`${target ? 'Edit' : 'Set'} your range for ${b.short_name ?? b.name}`}
+                                  onClick={(e) => { e.stopPropagation(); setRangeFor(b) }}
+                                >
+                                  <SlidersHorizontal size={11} aria-hidden="true" />
+                                  {target ? 'Edit' : 'Set'}
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                          <td><StatusBadge a={status} /></td>
+                          <td className="muted small num" style={{ whiteSpace: 'nowrap' }}>{fmtDate(last.m.measured_on)}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           ))}
-          <p className="muted small">In the trend charts, grey shading is the lab range from the latest result and green is your own range.</p>
-          <p className="muted small">Slightly, moderately and far describe distance outside the range: under 15%, 15 to 50%, and over 50% of the limit or of the range's width, whichever shows the bigger gap. They are not a medical judgement.</p>
+
+          <p className="muted xs">In the trend charts and range bars, neutral shading is the lab reference range from the latest result and green is your own range.</p>
+          <p className="muted xs">Slightly, moderately, and far describe distance outside the range: under 15%, 15 to 50%, and over 50% of the limit or of the range's width, whichever shows the bigger gap. They are not a medical judgement.</p>
+
           {!area && unmatched.length > 0 && (
-            <div className="card">
+            <div className="card" style={{ marginTop: 14 }}>
               <h2>Not matched to a marker yet</h2>
               <p className="muted small">These results were saved under the lab's own name. Match them on the <Link to="/import">import page</Link> the next time they appear, or re-import the file.</p>
               <div className="row">{unmatched.map(([n, c]) => <span key={n} className="badge">{n} · {c}</span>)}</div>
@@ -161,8 +239,18 @@ export function BiomarkersPage() {
           )}
         </>
       )}
-      {rangeFor && <TargetForm biomarkerId={rangeFor.id} name={rangeFor.short_name ?? rangeFor.name} unit={rangeFor.canonical_unit} current={currentTarget(targets, rangeFor.id)}
-        history={targets.filter((t) => t.biomarker_id === rangeFor.id)} onClose={() => setRangeFor(null)} onSaved={reloadTargets} />}
+
+      {rangeFor && (
+        <TargetForm
+          biomarkerId={rangeFor.id}
+          name={rangeFor.short_name ?? rangeFor.name}
+          unit={rangeFor.canonical_unit}
+          current={currentTarget(targets, rangeFor.id)}
+          history={targets.filter((t) => t.biomarker_id === rangeFor.id)}
+          onClose={() => setRangeFor(null)}
+          onSaved={reloadTargets}
+        />
+      )}
     </div>
   )
 }

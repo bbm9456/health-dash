@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Pill, Plus, Repeat } from 'lucide-react'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import { EVENT_LABELS, KIND_LABELS, type HealthEvent, type Intervention, type Measurement } from '../lib/types'
+import { CardSkeleton } from '../components/Skeleton'
 import { LANES, TimelineChart, laneFor } from '../components/TimelineChart'
 import { EventForm, InterventionForm } from '../components/Forms'
 import { StartForm } from '../components/SupplementForms'
@@ -64,7 +66,7 @@ export function TimelinePage() {
       if (pracId && e.practitioner_id !== pracId) continue
       items.push({ kind: 'event', e, date: e.occurred_on, key: e.id })
     }
-    const days = new Map<string, { schedule: Pick<Schedule, 'key' | 'label' | 'color'>; date: string; changes: Change[] }>() // several on one day are shown as one line until opened
+    const days = new Map<string, { schedule: Pick<Schedule, 'key' | 'label' | 'color'>; date: string; changes: Change[] }>()
     for (const c of changesOf(interventions)) {
       const i = c.item
       const schedule = scheduleOf(i)
@@ -92,52 +94,64 @@ export function TimelinePage() {
 
   return (
     <div>
-      <div className="row between" style={{ marginBottom: 14 }}>
-        <div><h1>{person.display_name}'s timeline</h1><div className="muted">Everything from every doctor, lab and scan in one place.</div></div>
+      <div className="page-head">
+        <div>
+          <h1>{person.display_name}'s timeline</h1>
+          <div className="muted">Everything from every doctor, lab, and scan in one unified view.</div>
+        </div>
         <div className="row">
-          <button onClick={() => setAddMed(true)}>Add supplement</button>
-          <button onClick={() => setEditInt('new')}>Add routine</button>
-          <button className="primary" onClick={() => setEditEvent('new')}>Add event</button>
+          <button type="button" onClick={() => setAddMed(true)}><Pill size={15} /> Add supplement</button>
+          <button type="button" onClick={() => setEditInt('new')}><Repeat size={15} /> Add routine</button>
+          <button type="button" className="primary" onClick={() => setEditEvent('new')}><Plus size={15} /> Add event</button>
         </div>
       </div>
 
-      {empty ? (
-        <div className="card">
+      {!loaded ? (
+        <CardSkeleton rows={6} />
+      ) : empty ? (
+        <div className="card" style={{ padding: '28px 24px', textAlign: 'center' }}>
           <h2>Nothing here yet</h2>
           <p className="muted">Start by <Link to="/import">importing a lab report or spreadsheet</Link>, or add a doctor visit, scan, or supplement with the buttons above.</p>
         </div>
       ) : (
         <>
           <div className="card">
-            <div className="row" style={{ marginBottom: 10 }}>
-              {RANGES.map((r) => <button key={r.k} className={`chip ${range === r.k ? 'on' : ''}`} onClick={() => setRange(r.k)}>{r.label}</button>)}
+            <div className="row between" style={{ marginBottom: 12 }}>
+              <div className="row">
+                {RANGES.map((r) => <button type="button" key={r.k} className={`chip ${range === r.k ? 'on' : ''}`} onClick={() => setRange(r.k)}>{r.label}</button>)}
+              </div>
+              <span className="xs muted">Click any dot or bar to view details</span>
             </div>
             <TimelineChart events={events} interventions={interventions} schedules={schedules} selected={selected} onSelect={setSelected} from={from} to={toPadded}
               onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} />
             {step && stepSchedule && (
               <div className="step">
                 <div className="row between">
-                  <h3 style={{ margin: 0 }}>{stepSchedule.label}, {fmtDate(step.date)} to {step.until ? fmtDate(step.until) : 'now'}</h3>
-                  <button className="link small" onClick={() => setSelected(null)}>Close</button>
+                  <h3 style={{ margin: 0 }}>{stepSchedule.label} · {fmtDate(step.date)} to {step.until ? fmtDate(step.until) : 'now'}</h3>
+                  <button type="button" className="link small" onClick={() => setSelected(null)}>Close</button>
                 </div>
-                <div className="grid2" style={{ marginTop: 8 }}>
-                  <div><div className="muted small">Changed on {fmtDate(step.date)}</div>
-                    {step.changes.map((c) => <div className="small" key={c.key}>{changeText(c)}</div>)}</div>
-                  <div><div className="muted small">Taking after that ({step.active.length})</div>
-                    {step.active.map((i) => <div className="small" key={i.id}>{i.name} <span className="muted">{doseText(i)}</span></div>)}</div>
+                <div className="grid2" style={{ marginTop: 10 }}>
+                  <div>
+                    <div className="eyebrow" style={{ marginBottom: 4 }}>Changed on {fmtDate(step.date)}</div>
+                    {step.changes.map((c) => <div className="small" key={c.key}>{changeText(c)}</div>)}
+                  </div>
+                  <div>
+                    <div className="eyebrow" style={{ marginBottom: 4 }}>Taking after that ({step.active.length})</div>
+                    {step.active.map((i) => <div className="small" key={i.id}>{i.name} <span className="muted">{doseText(i)}</span></div>)}
+                  </div>
                 </div>
-                <Link className="small" to="/supplements">Open supplements</Link>
+                <div style={{ marginTop: 10 }}><Link className="small" to="/supplements">Open supplements →</Link></div>
               </div>
             )}
           </div>
 
           <div className="card">
-            <div className="row between" style={{ marginBottom: 6 }}>
-              <div className="row">
-                <button className={`chip ${lane === 'all' ? 'on' : ''}`} onClick={() => setLane('all')}>Everything</button>
-                {LANES.map((l) => <button key={l.key} className={`chip ${lane === l.key ? 'on' : ''}`} onClick={() => setLane(l.key)}>{l.label}</button>)}
-                {schedules.map((s) => <button key={s.key} className={`chip ${lane === s.key ? 'on' : ''}`} onClick={() => setLane(s.key)}>{s.label}</button>)}
-                <button className={`chip ${lane === 'routines' ? 'on' : ''}`} onClick={() => setLane('routines')}>Routines</button>
+            <div className="row between" style={{ marginBottom: 12, gap: 10 }}>
+              <div className="row" style={{ gap: 6 }}>
+                <button type="button" className={`chip ${lane === 'all' ? 'on' : ''}`} onClick={() => setLane('all')}>Everything</button>
+                {LANES.map((l) => <button type="button" key={l.key} className={`chip ${lane === l.key ? 'on' : ''}`} onClick={() => setLane(l.key)}>{l.label}</button>)}
+                {schedules.map((s) => <button type="button" key={s.key} className={`chip ${lane === s.key ? 'on' : ''}`} onClick={() => setLane(s.key)}>{s.label}</button>)}
+                <button type="button" className={`chip ${lane === 'routines' ? 'on' : ''}`} onClick={() => setLane('routines')}>Routines</button>
               </div>
               <select style={{ width: 200 }} value={pracId} onChange={(e) => setPracId(e.target.value)} aria-label="Filter by doctor">
                 <option value="">All doctors</option>
@@ -152,11 +166,11 @@ export function TimelinePage() {
                   <div className="row" style={{ gap: 8 }}>
                     <span className="badge"><i className="dot" style={{ background: x.color }} />{x.label}</span>
                     <b>{changeSummary(x.changes)}</b>
-                    <button className="link small" aria-expanded={openDays.has(x.key)} onClick={() => toggleDay(x.key)}>{openDays.has(x.key) ? 'Hide list' : 'Show list'}</button>
+                    <button type="button" className="link small" aria-expanded={openDays.has(x.key)} onClick={() => toggleDay(x.key)}>{openDays.has(x.key) ? 'Hide list' : 'Show list'}</button>
                   </div>
                   {openDays.has(x.key) && x.changes.map((c) => (
-                    <div className="small" style={{ marginTop: 4 }} key={c.key}>{changeText(c)} <button className="link small" onClick={() => setEditInt(c.item)}>Edit</button>
-                      {changeReason(c) && <span className="muted"> {changeReason(c)}</span>}</div>
+                    <div className="small" style={{ marginTop: 5 }} key={c.key}>{changeText(c)} <button type="button" className="link xs" onClick={() => setEditInt(c.item)}>Edit</button>
+                      {changeReason(c) && <span className="muted"> · {changeReason(c)}</span>}</div>
                   ))}
                 </div>
               </div>
@@ -167,10 +181,10 @@ export function TimelinePage() {
                   <div className="row" style={{ gap: 8 }}>
                     <span className="badge"><i className="dot" style={{ background: laneFor(x.e.event_type).color }} />{EVENT_LABELS[x.e.event_type]}</span>
                     <b>{x.e.title}</b>
-                    <button className="link small" onClick={() => setEditEvent(x.e)}>Edit</button>
+                    <button type="button" className="link xs" onClick={() => setEditEvent(x.e)}>Edit</button>
                   </div>
-                  {(pName(x.e.practitioner_id) || fName(x.e.facility_id)) && <div className="muted small">{[pName(x.e.practitioner_id), fName(x.e.facility_id)].filter(Boolean).join(' · ')}</div>}
-                  {x.e.summary && <div className="pre small" style={{ marginTop: 4 }}>{x.e.summary}</div>}
+                  {(pName(x.e.practitioner_id) || fName(x.e.facility_id)) && <div className="muted xs" style={{ marginTop: 2 }}>{[pName(x.e.practitioner_id), fName(x.e.facility_id)].filter(Boolean).join(' · ')}</div>}
+                  {x.e.summary && <div className="pre small" style={{ marginTop: 5 }}>{x.e.summary}</div>}
                   {x.e.findings && <div className="pre small" style={{ marginTop: 4 }}><span className="muted">Findings: </span>{x.e.findings}</div>}
                   {x.e.impression && <div className="pre small" style={{ marginTop: 4 }}><span className="muted">Impression: </span>{x.e.impression}</div>}
                   {(measByEvent.get(x.e.id)?.length ?? 0) > 0 && (
@@ -178,9 +192,9 @@ export function TimelinePage() {
                       <span className="muted">{measByEvent.get(x.e.id)!.length} results</span>
                       {(() => {
                         const flagged = measByEvent.get(x.e.id)!.filter((m) => m.value != null && ((m.ref_low != null && m.value < m.ref_low) || (m.ref_high != null && m.value > m.ref_high)))
-                        return flagged.length ? <> · <span>{flagged.length} outside lab range: </span>{flagged.slice(0, 6).map((m, k) => (
-                          <span key={m.id}>{k ? ', ' : ''}{m.biomarker_id ? <Link to={`/biomarkers/${m.biomarker_id}`}>{biomarkerById.get(m.biomarker_id)?.short_name ?? m.raw_name}</Link> : m.raw_name} {fmtNum(m.value)}</span>
-                        ))}{flagged.length > 6 ? '…' : ''}</> : measByEvent.get(x.e.id)!.some((m) => m.ref_low != null || m.ref_high != null) ? <> · all within lab ranges</> : null
+                        return flagged.length ? <> · <span style={{ color: 'var(--warning-ink)', fontWeight: 500 }}>{flagged.length} outside lab range: </span>{flagged.slice(0, 6).map((m, k) => (
+                          <span key={m.id}>{k ? ', ' : ''}{m.biomarker_id ? <Link to={`/biomarkers/${m.biomarker_id}`}>{biomarkerById.get(m.biomarker_id)?.short_name ?? m.raw_name}</Link> : m.raw_name} <span className="num">{fmtNum(m.value)}</span></span>
+                        ))}{flagged.length > 6 ? '…' : ''}</> : measByEvent.get(x.e.id)!.some((m) => m.ref_low != null || m.ref_high != null) ? <> · <span style={{ color: 'var(--good-ink)' }}>all within lab ranges</span></> : null
                       })()}
                       {x.e.event_type === 'dexa' && <> · <Link to="/body">See by body region</Link></>}
                     </div>
@@ -194,9 +208,9 @@ export function TimelinePage() {
                   <div className="row" style={{ gap: 8 }}>
                     <span className="badge"><i className="dot" style={{ background: kindColor(x.c.item) }} />{KIND_LABELS[x.c.item.kind]}</span>
                     <b>{changeText(x.c)}</b>
-                    <button className="link small" onClick={() => setEditInt(x.c.item)}>Edit</button>
+                    <button type="button" className="link xs" onClick={() => setEditInt(x.c.item)}>Edit</button>
                   </div>
-                  {changeReason(x.c) && <div className="small muted">{changeReason(x.c)}</div>}
+                  {changeReason(x.c) && <div className="small muted" style={{ marginTop: 2 }}>{changeReason(x.c)}</div>}
                 </div>
               </div>
             ))}

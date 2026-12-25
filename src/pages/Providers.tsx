@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Plus } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useApp } from '../lib/app'
 import type { Facility, Practitioner } from '../lib/types'
@@ -9,23 +10,33 @@ export function ProvidersPage() {
   const [edit, setEdit] = useState<{ kind: 'p' | 'f'; row: Practitioner | Facility | null } | null>(null)
   return (
     <div>
-      <h1>Doctors and facilities</h1>
-      <div className="muted" style={{ marginBottom: 14 }}>Shared across the family. Tag events with these to filter the timeline by who you saw.</div>
+      <div className="page-head">
+        <div>
+          <h1>Doctors and facilities</h1>
+          <div className="muted">Shared across the family. Tag events with these to filter the timeline by who you saw.</div>
+        </div>
+      </div>
       <div className="grid2">
         <div className="card">
-          <div className="row between"><h2>Doctors</h2><button onClick={() => setEdit({ kind: 'p', row: null })}>Add</button></div>
+          <div className="row between" style={{ marginBottom: 10 }}>
+            <h2 style={{ margin: 0 }}>Doctors</h2>
+            <button type="button" onClick={() => setEdit({ kind: 'p', row: null })}><Plus size={14} /> Add</button>
+          </div>
           {practitioners.length === 0 && <div className="muted small">None yet.</div>}
           <table><tbody>{practitioners.map((p) => (
             <tr key={p.id} className="click" onClick={() => setEdit({ kind: 'p', row: p })}>
-              <td><b>{p.name}</b><div className="muted small">{[p.specialty, facilities.find((f) => f.id === p.facility_id)?.name].filter(Boolean).join(' · ')}</div></td>
+              <td><b>{p.name}</b><div className="muted xs">{[p.specialty, facilities.find((f) => f.id === p.facility_id)?.name].filter(Boolean).join(' · ')}</div></td>
             </tr>))}</tbody></table>
         </div>
         <div className="card">
-          <div className="row between"><h2>Facilities and labs</h2><button onClick={() => setEdit({ kind: 'f', row: null })}>Add</button></div>
+          <div className="row between" style={{ marginBottom: 10 }}>
+            <h2 style={{ margin: 0 }}>Facilities and labs</h2>
+            <button type="button" onClick={() => setEdit({ kind: 'f', row: null })}><Plus size={14} /> Add</button>
+          </div>
           {facilities.length === 0 && <div className="muted small">None yet.</div>}
           <table><tbody>{facilities.map((f) => (
             <tr key={f.id} className="click" onClick={() => setEdit({ kind: 'f', row: f })}>
-              <td><b>{f.name}</b><div className="muted small">{[f.kind, f.address].filter(Boolean).join(' · ')}</div></td>
+              <td><b>{f.name}</b><div className="muted xs">{[f.kind, f.address].filter(Boolean).join(' · ')}</div></td>
             </tr>))}</tbody></table>
         </div>
       </div>
@@ -71,8 +82,8 @@ function ProviderForm({ kind, row, householdId, facilities, onClose, onSaved }: 
         </div>
       )}
       {err && <div className="err">{err}</div>}
-      <div className="row between"><div>{row && <button className="danger" onClick={remove}>Delete</button>}</div>
-        <div className="row"><button onClick={onClose}>Cancel</button><button className="primary" onClick={save}>Save</button></div></div>
+      <div className="row between" style={{ marginTop: 10 }}><div>{row && <button type="button" className="danger" onClick={remove}>Delete</button>}</div>
+        <div className="row"><button type="button" onClick={onClose}>Cancel</button><button type="button" className="primary" onClick={save}>Save</button></div></div>
     </Modal>
   )
 }

@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { ArrowLeft, ArrowRight, Dna, Plus, SlidersHorizontal, Trash2, TrendingDown, TrendingUp } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
-import type { Intervention, Measurement, Note, Target } from '../lib/types'
+import { classifySignificance, variantsForBiomarker } from '../lib/genetics'
+import type { Intervention, Measurement, Note, Target, Variant } from '../lib/types'
 import { changesOf, changeText } from '../lib/interventions'
 import { SeriesChart } from '../components/SeriesChart'
 import { SeverityBars, StatusBadge } from '../components/StatusBadge'
 import { TargetForm } from '../components/TargetForm'
 import { Modal } from '../components/Modal'
-import { assess, currentTarget, deviation, deviationText, rangeText, toSeries } from '../lib/series'
+import { assess, currentTarget, deviation, deviationText, pctChange, rangeText, toSeries } from '../lib/series'
 
 export function BiomarkerDetailPage() {
   const { id } = useParams()
@@ -18,6 +20,7 @@ export function BiomarkerDetailPage() {
   const [targets, setTargets] = useState<Target[]>([])
   const [notes, setNotes] = useState<Note[]>([])
   const [ints, setInts] = useState<Intervention[]>([])
+  const [variants, setVariants] = useState<Variant[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [showMarkers, setShowMarkers] = useState(true)
   const [targetOpen, setTargetOpen] = useState(false)
@@ -28,14 +31,16 @@ export function BiomarkerDetailPage() {
 
   const load = useCallback(async () => {
     if (!person || !id) return
-    const [m, t, n, i] = await Promise.all([
+    const [m, t, n, i, v] = await Promise.all([
       supabase.from('measurements').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('measured_on'),
       supabase.from('targets').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('effective_from'),
       supabase.from('notes').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('noted_on', { ascending: false }),
       supabase.from('interventions').select('*').eq('person_id', person.id),
+      supabase.from('genetic_variants').select('*').eq('person_id', person.id),
     ])
     setMeas((m.data ?? []) as Measurement[]); setTargets((t.data ?? []) as Target[])
     setNotes((n.data ?? []) as Note[]); setInts((i.data ?? []) as Intervention[])
+    setVariants((v.data ?? []) as Variant[])
   }, [person, id])
   useEffect(() => { void load() }, [load])
 
@@ -46,10 +51,14 @@ export function BiomarkerDetailPage() {
     return c
   }, [notes])
   const markers = useMemo(() => showMarkers ? changesOf(ints).map((c) => ({ date: c.date, label: changeText(c) })) : [], [ints, showMarkers])
+  const relatedVariants = useMemo(() => (b ? variantsForBiomarker(b.slug, variants) : []), [b, variants])
 
   if (!person) return null
   if (!b) return <div className="card">Marker not found. <Link to="/biomarkers">Back to biomarkers</Link></div>
   const last = series.at(-1)
+  const prev = series.at(-2)
+  const delta = last && prev ? last.value - prev.value : null
+  const pct = last && prev ? pctChange(last.value, prev.value) : null
   const target = currentTarget(targets, b.id)
   const status = last ? assess(last, target) : null
   const selPt = series.find((p) => p.m.id === selected) ?? null
@@ -73,73 +82,142 @@ export function BiomarkerDetailPage() {
 
   return (
     <div>
-      <div className="small"><Link to="/biomarkers">Biomarkers</Link></div>
-      <div className="row between" style={{ margin: '4px 0 14px' }}>
+      <Link className="crumb" to="/biomarkers"><ArrowLeft size={14} /> Biomarkers</Link>
+      <div className="page-head">
         <div>
           <h1>{b.name}</h1>
-          <div className="muted">{person.display_name}{b.canonical_unit ? ` · ${b.canonical_unit}` : ''}{labs.length ? ` · from ${labs.join(', ')}` : ''}</div>
+          <div className="muted">
+            {person.display_name}{b.canonical_unit ? ` · ${b.canonical_unit}` : ''}{labs.length ? ` · from ${labs.join(', ')}` : ''}
+          </div>
         </div>
         <div className="row">
-          <button onClick={() => setAddOpen(true)}>Add a result</button>
-          <button className="primary" onClick={() => setTargetOpen(true)}>{target ? 'Change your range' : 'Set your range'}</button>
+          <button type="button" onClick={() => setAddOpen(true)}><Plus size={15} /> Add a result</button>
+          <button type="button" className="primary" onClick={() => setTargetOpen(true)}>
+            <SlidersHorizontal size={15} /> {target ? 'Change your range' : 'Set your range'}
+          </button>
         </div>
       </div>
 
-      <div className="grid3" style={{ marginBottom: 16 }}>
-        <div className="card" style={{ margin: 0 }}>
-          <div className="muted small">Latest</div>
-          <div style={{ fontSize: 28, fontWeight: 600 }}>{last ? fmtNum(last.value) : '–'} <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}>{b.canonical_unit}</span></div>
-          <div className="muted small">{last ? fmtDate(last.m.measured_on) : 'No results'}</div>
+      <div className="grid3" style={{ marginBottom: 18 }}>
+        <div className="stat-card">
+          <div className="eyebrow">Latest</div>
+          <div className="row" style={{ alignItems: 'baseline', gap: 8 }}>
+            <span className="stat-val num">{last ? fmtNum(last.value) : '–'}</span>
+            {b.canonical_unit && <span className="muted small">{b.canonical_unit}</span>}
+            {delta != null && delta !== 0 && (
+              <span className="badge num" style={{ marginLeft: 'auto' }}>
+                {delta > 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                {delta > 0 ? '+' : ''}{fmtNum(delta)}
+                {pct != null ? ` (${pct > 0 ? '+' : ''}${Math.abs(pct) < 10 ? +pct.toFixed(1) : pct.toFixed(0)}%)` : ''}
+              </span>
+            )}
+          </div>
+          <div className="muted xs num">{last ? `Tested ${fmtDate(last.m.measured_on)}` : 'No results yet'}</div>
         </div>
-        <div className="card" style={{ margin: 0 }}>
-          <div className="muted small">Your range</div>
-          <div style={{ fontSize: 20, fontWeight: 600, marginTop: 6 }}>{target ? rangeText(target.target_low, target.target_high, fmtNum) : 'Not set'}</div>
-          <div className="muted small">{target ? `${target.note ? `${target.note} · ` : ''}since ${fmtDate(target.effective_from)}` : 'Set one to use your own limits'}</div>
+
+        <div className="stat-card">
+          <div className="eyebrow">Your range</div>
+          <div className="stat-val num" style={{ fontSize: 22 }}>
+            {target ? (
+              <>{rangeText(target.target_low, target.target_high, fmtNum)} <span className="muted small" style={{ fontWeight: 400 }}>{b.canonical_unit}</span></>
+            ) : (
+              <span className="muted" style={{ fontWeight: 500 }}>Not set</span>
+            )}
+          </div>
+          <div className="muted xs">
+            {target ? `${target.note ? `${target.note} · ` : ''}since ${fmtDate(target.effective_from)}` : 'Set personal limits to track your own goal'}
+          </div>
         </div>
-        <div className="card" style={{ margin: 0 }}>
-          <div className="muted small">Status</div>
-          <div style={{ fontSize: 20, fontWeight: 600, marginTop: 6 }}>{status ? <StatusBadge a={status} big /> : '–'}</div>
-          <div className="muted small">{last && (last.refLow != null || last.refHigh != null) ? `Lab range ${rangeText(last.refLow, last.refHigh, fmtNum)}${last.m.lab_provider ? ` (${last.m.lab_provider})` : ''}` : 'No lab range on the latest result'}</div>
+
+        <div className="stat-card">
+          <div className="eyebrow">Status</div>
+          <div>{status ? <StatusBadge a={status} big /> : <span className="stat-val muted">–</span>}</div>
+          <div className="muted xs">
+            {last && (last.refLow != null || last.refHigh != null)
+              ? `Lab range ${rangeText(last.refLow, last.refHigh, fmtNum)}${last.m.lab_provider ? ` (${last.m.lab_provider})` : ''}`
+              : 'No lab range on the latest result'}
+          </div>
         </div>
       </div>
+
+      {relatedVariants.length > 0 && (
+        <div className="dna-banner">
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <div className="row" style={{ gap: 7, marginBottom: 6 }}>
+              <Dna size={15} style={{ color: 'var(--accent)' }} />
+              <span className="eyebrow" style={{ color: 'var(--accent-ink)' }}>Genetic context</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {relatedVariants.map((v) => {
+                const sig = classifySignificance(v.significance)
+                return (
+                  <div key={v.id} className="row small" style={{ gap: 8 }}>
+                    <b>{v.gene}</b>
+                    {v.genotype && <span className="badge badge-accent num">{v.genotype}</span>}
+                    {v.significance && <span className={`badge ${sig.badgeClass}`}>{v.significance}</span>}
+                    {v.interpretation && <span className="muted">{v.interpretation}</span>}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+          <Link to="/genetics" className="row small" style={{ gap: 4, fontWeight: 500, whiteSpace: 'nowrap' }}>
+            View genetics <ArrowRight size={13} />
+          </Link>
+        </div>
+      )}
 
       <div className="card">
-        <div className="row between" style={{ marginBottom: 6 }}>
+        <div className="row between" style={{ marginBottom: 10 }}>
           <h2 style={{ margin: 0 }}>Over time</h2>
-          <label className="row small" style={{ margin: 0, gap: 6 }}><input type="checkbox" checked={showMarkers} onChange={(e) => setShowMarkers(e.target.checked)} /> Show supplement and routine changes</label>
+          <label className="row small" style={{ margin: 0, gap: 7, cursor: 'pointer' }}>
+            <input type="checkbox" checked={showMarkers} onChange={(e) => setShowMarkers(e.target.checked)} />
+            Show supplement &amp; routine changes
+          </label>
         </div>
-        <SeriesChart unit={b.canonical_unit} selectedId={selected} onSelect={(pid) => { setSelected(pid); setNoteFor('point') }}
+        <SeriesChart
+          unit={b.canonical_unit}
+          selectedId={selected}
+          onSelect={(pid) => { setSelected(pid); setNoteFor('point') }}
           targets={targets.map((t) => ({ from: t.effective_from, low: t.target_low, high: t.target_high }))}
           markers={markers}
           points={series.map((p) => ({
             id: p.m.id, date: p.m.measured_on, value: p.value, refLow: p.refLow, refHigh: p.refHigh, lab: p.m.lab_provider,
             original: p.converted ? `${fmtNum(p.m.value)} ${p.m.unit}` : undefined, noteCount: noteCount.get(p.m.id) ?? 0,
-          }))} />
-        <div className="muted small" style={{ marginTop: 6 }}>Click a point to select it and add a note to that result.</div>
+          }))}
+        />
+        <div className="muted xs" style={{ marginTop: 8 }}>Click any point on the chart to select it and attach a note to that draw.</div>
       </div>
 
       <div className="grid2">
         <div className="card">
           <h2>Notes</h2>
-          <div className="row" style={{ marginBottom: 8 }}>
-            <button className={`chip ${noteFor === 'series' ? 'on' : ''}`} onClick={() => setNoteFor('series')}>About this marker</button>
-            <button className={`chip ${noteFor === 'point' ? 'on' : ''}`} disabled={!selPt} onClick={() => setNoteFor('point')}>
-              {selPt ? `About the ${fmtDate(selPt.m.measured_on)} result` : 'Select a result to note it'}</button>
+          <div className="row" style={{ marginBottom: 10 }}>
+            <button type="button" className={`chip ${noteFor === 'series' ? 'on' : ''}`} onClick={() => setNoteFor('series')}>About this marker</button>
+            <button type="button" className={`chip ${noteFor === 'point' ? 'on' : ''}`} disabled={!selPt} onClick={() => setNoteFor('point')}>
+              {selPt ? `About the ${fmtDate(selPt.m.measured_on)} result` : 'Select a result to note it'}
+            </button>
           </div>
           <textarea value={noteBody} onChange={(e) => setNoteBody(e.target.value)} placeholder="Dr. Patel wants this under 80. Fasting not confirmed for this draw…" />
-          <div className="row" style={{ marginTop: 8 }}><button className="primary" onClick={addNote} disabled={!noteBody.trim()}>Add note</button></div>
+          <div className="row" style={{ marginTop: 10, justifyContent: 'flex-end' }}>
+            <button type="button" className="primary" onClick={addNote} disabled={!noteBody.trim()}>Add note</button>
+          </div>
           {err && <div className="err">{err}</div>}
-          <div style={{ marginTop: 10 }}>
+          <div style={{ marginTop: 14 }}>
             {notes.length === 0 && <div className="muted small">No notes yet.</div>}
             {notes.map((n) => {
               const mp = series.find((p) => p.m.id === n.measurement_id)
               return (
-                <div key={n.id} style={{ padding: '8px 0', borderTop: '1px solid var(--grid)' }}>
-                  <div className="row between">
-                    <span className="muted small">{mp ? <>On the <button className="link" onClick={() => setSelected(mp.m.id)}>{fmtDate(mp.m.measured_on)} result ({fmtNum(mp.value)})</button></> : `General · ${fmtDate(n.noted_on)}`}</span>
-                    <button className="link small" onClick={() => delNote(n)}>Delete</button>
+                <div key={n.id} style={{ padding: '10px 0', borderTop: '1px solid var(--grid)' }}>
+                  <div className="row between" style={{ marginBottom: 4 }}>
+                    <span className="muted xs">
+                      {mp ? (
+                        <>On the <button type="button" className="link xs" onClick={() => setSelected(mp.m.id)}>{fmtDate(mp.m.measured_on)} result ({fmtNum(mp.value)})</button></>
+                      ) : `General · ${fmtDate(n.noted_on)}`}
+                    </span>
+                    <button type="button" className="link xs danger" onClick={() => delNote(n)}>Delete</button>
                   </div>
-                  <div className="pre">{n.body}</div>
+                  <div className="pre small">{n.body}</div>
                 </div>
               )
             })}
@@ -147,23 +225,56 @@ export function BiomarkerDetailPage() {
         </div>
 
         <div className="card">
-          <h2>All results</h2>
-          <table>
-            <thead><tr><th>Date</th><th>Value</th><th>Lab range</th><th>Lab</th><th /></tr></thead>
-            <tbody>
-              {[...series].reverse().map((p) => { const dev = deviation(p.value, p.refLow, p.refHigh); return (
-                <tr key={p.m.id} className="click" onClick={() => { setSelected(p.m.id); setNoteFor('point') }} style={p.m.id === selected ? { background: 'var(--wash)' } : undefined}>
-                  <td className="num small">{fmtDate(p.m.measured_on)}</td>
-                  <td className="num"><b>{fmtNum(p.value)}</b>{dev.side && <span className="badge" style={{ marginLeft: 6 }}><SeverityBars level={dev.level} />{deviationText(dev)}</span>}
-                    {p.converted && <div className="muted small">{fmtNum(p.m.value)} {p.m.unit}</div>}</td>
-                  <td className="num small muted">{rangeText(p.refLow, p.refHigh, fmtNum) || p.m.ref_text || ''}</td>
-                  <td className="small muted">{p.m.lab_provider}<div>{p.m.raw_name}</div></td>
-                  <td><button className="link small danger" onClick={(e) => { e.stopPropagation(); void delMeas(p.m) }}>Delete</button></td>
-                </tr>
-              ) })}
-            </tbody>
-          </table>
-          {meas.length > series.length && <p className="muted small">{meas.length - series.length} result(s) are not charted because they are not numeric or use a unit that can't be converted.</p>}
+          <div className="row between" style={{ marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>All results</h2>
+            <span className="xs muted num">{series.length} {series.length === 1 ? 'draw' : 'draws'}</span>
+          </div>
+          <div className="scroll">
+            <table>
+              <thead><tr><th>Date</th><th>Value</th><th>Lab range</th><th>Lab</th><th /></tr></thead>
+              <tbody>
+                {[...series].reverse().map((p) => {
+                  const dev = deviation(p.value, p.refLow, p.refHigh)
+                  return (
+                    <tr
+                      key={p.m.id}
+                      className="click"
+                      onClick={() => { setSelected(p.m.id); setNoteFor('point') }}
+                      style={p.m.id === selected ? { background: 'var(--accent-soft)' } : undefined}
+                    >
+                      <td className="num small" style={{ whiteSpace: 'nowrap' }}>{fmtDate(p.m.measured_on)}</td>
+                      <td className="num">
+                        <b>{fmtNum(p.value)}</b>
+                        {dev.side && (
+                          <span className={`badge ${['', 'badge-warning', 'badge-moderate', 'badge-critical'][dev.level] || 'badge-critical'}`} style={{ marginLeft: 7 }}>
+                            <SeverityBars level={dev.level} />{deviationText(dev)}
+                          </span>
+                        )}
+                        {p.converted && <div className="muted xs">{fmtNum(p.m.value)} {p.m.unit}</div>}
+                      </td>
+                      <td className="num xs muted">{rangeText(p.refLow, p.refHigh, fmtNum) || p.m.ref_text || '–'}</td>
+                      <td className="xs muted">{p.m.lab_provider}<div className="quiet">{p.m.raw_name}</div></td>
+                      <td>
+                        <button
+                          type="button"
+                          className="link xs danger hover-reveal"
+                          aria-label={`Delete result from ${fmtDate(p.m.measured_on)}`}
+                          onClick={(e) => { e.stopPropagation(); void delMeas(p.m) }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          {meas.length > series.length && (
+            <p className="muted xs" style={{ marginTop: 10 }}>
+              {meas.length - series.length} result(s) are not charted because they are not numeric or use a unit that can't be converted.
+            </p>
+          )}
         </div>
       </div>
 
@@ -202,7 +313,10 @@ function ResultForm({ biomarkerId, name, unit, onClose, onSaved }: { biomarkerId
         <div className="field"><label>Lab range high (optional)</label><input type="number" step="any" value={high} onChange={(e) => setHigh(e.target.value)} /></div>
       </div>
       {err && <div className="err">{err}</div>}
-      <div className="row" style={{ justifyContent: 'flex-end' }}><button onClick={onClose}>Cancel</button><button className="primary" onClick={save}>Save</button></div>
+      <div className="row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>
+        <button type="button" onClick={onClose}>Cancel</button>
+        <button type="button" className="primary" onClick={save}>Save</button>
+      </div>
     </Modal>
   )
 }
