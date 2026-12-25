@@ -16,6 +16,7 @@ import { FamilyPage } from './pages/Family'
 import { ProvidersPage } from './pages/Providers'
 import { GeneticsPage } from './pages/Genetics'
 import { SettingsPage } from './pages/Settings'
+import { AiAccessPage } from './pages/AiAccess'
 
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined)
@@ -59,6 +60,7 @@ function Shell() {
         <div className="spacer" />
         {nav('/providers', 'Doctors')}
         {nav('/family', 'Family')}
+        {nav('/ai', 'AI access')}
         {nav('/settings', 'Settings')}
         <button className="link small" style={{ textAlign: 'left', padding: '8px 10px' }} onClick={() => supabase.auth.signOut()}>Sign out</button>
       </aside>
@@ -74,6 +76,7 @@ function Shell() {
           <Route path="/import" element={<ImportPage />} />
           <Route path="/providers" element={<ProvidersPage />} />
           <Route path="/family" element={<FamilyPage />} />
+          <Route path="/ai" element={<AiAccessPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
