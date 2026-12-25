@@ -1,14 +1,22 @@
 import { supabase } from './supabase'
 import { fmtDate } from './app'
-import type { Intervention } from './types'
+import { CATALOG_KINDS, type Intervention } from './types'
 
 type Period = Pick<Intervention, 'started_on' | 'stopped_on' | 'stop_date_unknown'>
 
-export const isMed = (i: Intervention) => i.kind === 'supplement' || i.kind === 'medication'
+/** Taken from the pick list (a supplement, medication or peptide), as opposed to a routine. */
+export const isMed = (i: Intervention) => (CATALOG_KINDS as string[]).includes(i.kind)
+/** The separate schedules drawn on the timeline. Peptides get their own line and color. */
+export const SCHEDULES = [
+  { key: 'meds', label: 'Supplements & meds', color: 'var(--s6)', has: (i: Intervention) => isMed(i) && i.kind !== 'peptide' },
+  { key: 'peptides', label: 'Peptides', color: 'var(--s8)', has: (i: Intervention) => i.kind === 'peptide' },
+]
+export const scheduleOf = (i: Intervention) => SCHEDULES.find((s) => s.has(i))
+export const kindColor = (i: Intervention) => scheduleOf(i)?.color ?? 'var(--s7)'
 export const isOngoing = (p: Period) => !p.stopped_on && !p.stop_date_unknown
 export const doseText = (i: Pick<Intervention, 'dose' | 'frequency'>) => [i.dose, i.frequency].filter(Boolean).join(' ')
 
-/** One group per supplement or medication (each routine entry is its own group), periods oldest first. */
+/** One group per supplement, medication or peptide (each routine entry is its own group), periods oldest first. */
 export function groupPeriods(items: Intervention[]): Intervention[][] {
   const groups = new Map<string, Intervention[]>()
   for (const i of [...items].sort((a, b) => a.started_on.localeCompare(b.started_on))) {
@@ -90,7 +98,7 @@ export interface ScheduleStep {
   unclear: boolean         // something started here with no known end date
 }
 
-/** The whole supplement and medication schedule as a series of steps, one per date on which anything changed. */
+/** A schedule as a series of steps, one per date on which anything changed. */
 export function scheduleSteps(items: Intervention[]): ScheduleStep[] {
   const byDate = new Map<string, Change[]>()
   for (const c of changesOf(items)) byDate.set(c.date, [...(byDate.get(c.date) ?? []), c])
@@ -110,3 +118,11 @@ export function changeSummary(changes: Change[]) {
   const dose = count('dose')
   return [...parts.filter(([n]) => n).map(([n, s]) => `${n} ${s}`), ...(dose ? [`${dose} ${dose > 1 ? 'doses' : 'dose'} changed`] : [])].join(', ')
 }
+
+export interface Schedule { key: string; label: string; color: string; items: Intervention[]; steps: ScheduleStep[] }
+
+/** Each schedule with its steps. Peptides are left out for someone who has none. */
+export const schedulesOf = (interventions: Intervention[]): Schedule[] => SCHEDULES.flatMap(({ has, ...s }) => {
+  const items = interventions.filter(has)
+  return items.length || s.key === 'meds' ? [{ ...s, items, steps: scheduleSteps(items) }] : []
+})

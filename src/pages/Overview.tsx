@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import { AREAS, summarize } from '../lib/areas'
-import { changeSummary, changeText, isMed, scheduleSteps } from '../lib/interventions'
+import { changeSummary, changeText, schedulesOf } from '../lib/interventions'
 import { currentTarget, latestRows, type Row } from '../lib/series'
 import { EVENT_LABELS, type HealthEvent, type Intervention, type Measurement, type Target } from '../lib/types'
 import { AreaTile } from '../components/AreaTile'
@@ -50,14 +50,14 @@ export function OverviewPage() {
     const rows = latestRows(meas, targets, biomarkers, conversions)
     return AREAS.map((area) => ({ area, summary: summarize(area, rows, now) }))
   }, [meas, targets, biomarkers, conversions, now])
-  const steps = useMemo(() => scheduleSteps(interventions.filter(isMed)), [interventions])
+  const schedules = useMemo(() => schedulesOf(interventions), [interventions])
   const recent = useMemo(() => [
     ...events.map((e) => ({ key: e.id, date: e.occurred_on, label: EVENT_LABELS[e.event_type], color: laneFor(e.event_type).color, text: e.title })),
-    ...steps.map((s) => ({
-      key: `meds-${s.date}`, date: s.date, label: 'Supplements & meds', color: 'var(--s6)',
+    ...schedules.flatMap(({ key, label, color, steps }) => steps.map((s) => ({
+      key: `${key}-${s.date}`, date: s.date, label, color,
       text: s.changes.length === 1 ? changeText(s.changes[0]) : changeSummary(s.changes),
-    })),
-  ].filter((x) => x.date >= from && x.date <= now).sort((a, b) => b.date.localeCompare(a.date)).slice(0, RECENT), [events, steps, from, now])
+    }))),
+  ].filter((x) => x.date >= from && x.date <= now).sort((a, b) => b.date.localeCompare(a.date)).slice(0, RECENT), [events, schedules, from, now])
 
   if (!person || !loaded) return null
   const empty = !meas.length && !events.length && !interventions.length
@@ -76,7 +76,7 @@ export function OverviewPage() {
           </div>
           <div className="card">
             <div className="row between" style={{ marginBottom: 10 }}><h2 style={{ margin: 0 }}>Last {STRIP_YEARS} years</h2><Link className="small" to="/timeline">Open timeline</Link></div>
-            <TimelineStrip events={events} steps={steps} from={from} />
+            <TimelineStrip events={events} schedules={schedules} from={from} />
             <div style={{ marginTop: 10 }}>
               {recent.map((x) => (
                 <div className="feed-item small" style={{ padding: '7px 0' }} key={x.key}>

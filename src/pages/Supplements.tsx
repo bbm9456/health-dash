@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import { changeReason, changesOf, changeText, doseText, groupPeriods, isOngoing } from '../lib/interventions'
-import type { CatalogItem, Intervention } from '../lib/types'
+import { CATALOG_KINDS, KIND_LABELS, type CatalogItem, type Intervention, type InterventionKind } from '../lib/types'
 import { InterventionForm } from '../components/Forms'
 import { HistoryChart } from '../components/HistoryChart'
 import { CatalogForm, ChangeDoseForm, StartForm, StopForm } from '../components/SupplementForms'
@@ -13,6 +13,10 @@ const LOG_PAGE = 25
 type Dialog =
   | { type: 'start'; item?: CatalogItem } | { type: 'dose'; period: Intervention } | { type: 'stop'; periods: Intervention[] }
   | { type: 'edit'; period: Intervention } | { type: 'catalog'; item?: CatalogItem }
+
+const KindBadge = ({ kind }: { kind: InterventionKind }) => kind === 'supplement' ? null : (
+  <span className="badge" style={{ marginLeft: 8 }}>{kind === 'peptide' && <i className="dot" style={{ background: 'var(--s8)' }} />}{KIND_LABELS[kind]}</span>
+)
 
 export function SupplementsPage() {
   const { person } = useApp()
@@ -30,7 +34,7 @@ export function SupplementsPage() {
     if (!person) return
     const [c, i] = await Promise.all([
       supabase.from('intervention_catalog').select('*').eq('person_id', person.id).order('name'),
-      supabase.from('interventions').select('*').eq('person_id', person.id).in('kind', ['supplement', 'medication']).order('started_on'),
+      supabase.from('interventions').select('*').eq('person_id', person.id).in('kind', CATALOG_KINDS).order('started_on'),
     ])
     const error = c.error ?? i.error
     if (error) return setErr(error.message)
@@ -78,7 +82,7 @@ export function SupplementsPage() {
   return (
     <div>
       <div className="row between" style={{ marginBottom: 14 }}>
-        <div><h1>Supplements</h1><div className="muted">What {person.display_name} takes now, and every change over time. Medications are here too.</div></div>
+        <div><h1>Supplements</h1><div className="muted">What {person.display_name} takes now, and every change over time. Medications and peptides are here too.</div></div>
         <button className="primary" onClick={() => setDialog({ type: 'start' })}>Add supplement</button>
       </div>
 
@@ -99,7 +103,7 @@ export function SupplementsPage() {
             <tbody>{current.map((p) => (
               <tr key={p.id}>
                 <td><input type="checkbox" aria-label={`Select ${p.name}`} checked={selected.has(p.id)} onChange={() => toggle(p.id)} /></td>
-                <td><b>{p.name}</b>{p.kind === 'medication' && <span className="badge" style={{ marginLeft: 8 }}>Medication</span>}
+                <td><b>{p.name}</b><KindBadge kind={p.kind} />
                   <div className="muted small">{itemById.get(p.catalog_id ?? '')?.brand}</div></td>
                 <td>{doseText(p) || <span className="muted">Not recorded</span>}</td>
                 <td className="num" style={{ whiteSpace: 'nowrap' }}>{fmtDate(p.started_on)}</td>
@@ -155,7 +159,7 @@ export function SupplementsPage() {
               const taking = !!last && isOngoing(last)
               return (
                 <tr key={c.id} style={{ opacity: c.hidden ? 0.6 : 1 }}>
-                  <td><b>{c.name}</b>{c.kind === 'medication' && <span className="badge" style={{ marginLeft: 8 }}>Medication</span>}<div className="muted small">{c.brand}</div></td>
+                  <td><b>{c.name}</b><KindBadge kind={c.kind} /><div className="muted small">{c.brand}</div></td>
                   <td>{doseText({ dose: c.default_dose, frequency: c.default_frequency }) || <span className="muted">Not recorded</span>}</td>
                   <td>{status(c)}</td>
                   <td><div className="row actions">

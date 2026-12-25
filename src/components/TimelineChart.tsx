@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fmtDate, today } from '../lib/app'
-import { changeSummary, doseText, groupPeriods, isMed, isOngoing, type ScheduleStep } from '../lib/interventions'
+import { changeSummary, doseText, groupPeriods, isMed, isOngoing, type Schedule } from '../lib/interventions'
 import { EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention } from '../lib/types'
 
 export const LANES: { key: string; label: string; color: string; types: EventType[] }[] = [
@@ -19,14 +19,15 @@ const ms = (iso: string) => {
   return Date.UTC(y, m - 1, d)
 }
 
-export function TimelineChart({ events, interventions, steps, stepDate, onStep, from, to, onEvent, onIntervention }: {
+export function TimelineChart({ events, interventions, schedules, selected, onSelect, from, to, onEvent, onIntervention }: {
   events: HealthEvent[]; interventions: Intervention[]; from: string; to: string
-  steps: ScheduleStep[]; stepDate: string | null; onStep: (date: string | null) => void
+  schedules: Schedule[]; selected: { key: string; date: string } | null; onSelect: (s: { key: string; date: string } | null) => void
   onEvent: (e: HealthEvent) => void; onIntervention: (i: Intervention) => void
 }) {
   const wrap = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(900)
-  const [medsOpen, setMedsOpen] = useState(false)
+  const [open, setOpen] = useState<string[]>([])
+  const toggle = (key: string) => setOpen((o) => o.includes(key) ? o.filter((k) => k !== key) : [...o, key])
   const [tip, setTip] = useState<{ x: number; y: number; title: string; sub: string } | null>(null)
   useLayoutEffect(() => {
     if (!wrap.current) return
@@ -42,14 +43,19 @@ export function TimelineChart({ events, interventions, steps, stepDate, onStep, 
   const layout = useMemo(() => {
     const inRange = (i: Intervention) => ms(i.started_on) <= x1 && ms(i.stop_date_unknown ? i.started_on : i.stopped_on ?? today()) >= x0
     const shown = interventions.filter(inRange)
-    const meds = groupPeriods(shown.filter(isMed))
     const routines = groupPeriods(shown.filter((i) => !isMed(i)))
     let y = 26
     const lanes = LANES.map((l) => { const o = { ...l, y }; y += laneH; return o })
-    const medsY = y + 8; y = medsY + laneH + (medsOpen ? meds.length * barH : 0) + 6
+    y += 8
+    const sched = schedules.map((s) => {
+      const o = { ...s, y, open: open.includes(s.key), rows: groupPeriods(s.items.filter(inRange)) }
+      y += laneH + (o.open ? o.rows.length * barH : 0)
+      return o
+    })
+    y += 6
     const routY = y + 8; y = routY + Math.max(1, routines.length) * barH + 6
-    return { lanes, meds, routines, medsY, routY, height: y + 6 }
-  }, [interventions, x0, x1, medsOpen])
+    return { lanes, sched, routines, routY, height: y + 6 }
+  }, [interventions, schedules, x0, x1, open])
 
   const ticks = useMemo(() => {
     const out: { x: number; label: string }[] = []
@@ -100,37 +106,40 @@ export function TimelineChart({ events, interventions, steps, stepDate, onStep, 
     )
   }))
 
-  const medsMid = layout.medsY + laneH / 2
   const inView = (iso: string) => ms(iso) >= x0 && ms(iso) <= x1
   // One line for the whole schedule: a dot wherever anything changed, joined while anything was being taken.
-  const scheduleLine = (
-    <g>
+  type Lane = typeof layout.sched[number]
+  const pick = (key: string, date: string) => onSelect(selected?.key === key && selected.date === date ? null : { key, date })
+  const scheduleLine = ({ key, color, steps, y: top }: Lane) => {
+    const mid = top + laneH / 2
+    const chosen = (date: string) => selected?.key === key && selected.date === date
+    return <g>
       {steps.map((s) => {
         const a = X(ms(s.date)), b = X(ms(s.until ?? today()))
         if (!s.active.length || b <= a) return null
         const text = `Taking ${s.active.length} since ${fmtDate(s.date)}`
         return (
-          <g key={s.date} style={{ cursor: 'pointer' }} onClick={() => onStep(s.date === stepDate ? null : s.date)}
+          <g key={s.date} style={{ cursor: 'pointer' }} onClick={() => pick(key, s.date)}
             onMouseMove={(e) => show(e, text, 'Click to see the list')} onMouseLeave={() => setTip(null)}>
-            <line x1={a} x2={b} y1={medsMid} y2={medsMid} stroke="var(--s6)" strokeWidth={s.date === stepDate ? 5 : 3} />
-            <rect x={a} y={medsMid - 10} width={b - a} height={20} fill="transparent" />
+            <line x1={a} x2={b} y1={mid} y2={mid} stroke={color} strokeWidth={chosen(s.date) ? 5 : 3} />
+            <rect x={a} y={mid - 10} width={b - a} height={20} fill="transparent" />
           </g>
         )
       })}
       {steps.filter((s) => s.unclear && !s.active.length && inView(s.date)).map((s) => (
-        <line key={s.date} x1={X(ms(s.date))} x2={X(ms(s.date)) + UNKNOWN_W + 8} y1={medsMid} y2={medsMid} stroke="var(--s6)" strokeWidth="2" strokeDasharray="3 3" />
+        <line key={s.date} x1={X(ms(s.date))} x2={X(ms(s.date)) + UNKNOWN_W + 8} y1={mid} y2={mid} stroke={color} strokeWidth="2" strokeDasharray="3 3" />
       ))}
       {steps.filter((s) => inView(s.date)).map((s) => (
-        <circle key={s.date} cx={X(ms(s.date))} cy={medsMid} r={s.date === stepDate ? 8 : 6} fill="var(--s6)" stroke="var(--surface)" strokeWidth="2"
+        <circle key={s.date} cx={X(ms(s.date))} cy={mid} r={chosen(s.date) ? 8 : 6} fill={color} stroke="var(--surface)" strokeWidth="2"
           role="button" tabIndex={0} aria-label={`Schedule change ${fmtDate(s.date)}: ${changeSummary(s.changes)}`} style={{ cursor: 'pointer' }}
-          onClick={() => onStep(s.date === stepDate ? null : s.date)} onKeyDown={(e) => { if (e.key === 'Enter') onStep(s.date === stepDate ? null : s.date) }}
+          onClick={() => pick(key, s.date)} onKeyDown={(e) => { if (e.key === 'Enter') pick(key, s.date) }}
           onMouseMove={(e) => show(e, fmtDate(s.date), changeSummary(s.changes))} onMouseLeave={() => setTip(null)} />
       ))}
     </g>
-  )
+  }
   // The same dots and lines for each supplement, shown when the lane is opened. A hollow dot is a stop.
-  const medRows = layout.meds.map((row, k) => {
-    const y = layout.medsY + laneH + k * barH + barH / 2
+  const itemRows = ({ rows, color, y: top }: Lane) => rows.map((row, k) => {
+    const y = top + laneH + k * barH + barH / 2
     const name = row[0].name
     return (
       <g key={row[0].id}>
@@ -143,9 +152,9 @@ export function TimelineChart({ events, interventions, steps, stepDate, onStep, 
             <g key={i.id} style={{ cursor: 'pointer' }} onClick={() => onIntervention(i)}
               onMouseMove={(e) => show(e, `${name} ${doseText(i)}`, `${fmtDate(i.started_on)} to ${end}`)} onMouseLeave={() => setTip(null)}>
               <rect x={a - 5} y={y - barH / 2} width={b - a + 10} height={barH} fill="transparent" />
-              <line x1={a} x2={b} y1={y} y2={y} stroke="var(--s6)" strokeWidth="2" strokeDasharray={i.stop_date_unknown ? '3 3' : undefined} />
-              {stopped && inView(i.stopped_on!) && <circle cx={b} cy={y} r="4" fill="var(--surface)" stroke="var(--s6)" strokeWidth="2" />}
-              {inView(i.started_on) && <circle cx={a} cy={y} r="4.5" fill="var(--s6)" />}
+              <line x1={a} x2={b} y1={y} y2={y} stroke={color} strokeWidth="2" strokeDasharray={i.stop_date_unknown ? '3 3' : undefined} />
+              {stopped && inView(i.stopped_on!) && <circle cx={b} cy={y} r="4" fill="var(--surface)" stroke={color} strokeWidth="2" />}
+              {inView(i.started_on) && <circle cx={a} cy={y} r="4.5" fill={color} />}
             </g>
           )
         })}
@@ -169,19 +178,26 @@ export function TimelineChart({ events, interventions, steps, stepDate, onStep, 
             <text x={22} y={l.y + laneH / 2 + 4} fontSize="12" fill="var(--ink)">{l.label}</text>
           </g>
         ))}
-        <g role="button" tabIndex={0} aria-expanded={medsOpen} aria-label="Supplements & meds list" style={{ cursor: 'pointer' }}
-          onMouseDown={(e) => e.preventDefault()} onClick={() => setMedsOpen(!medsOpen)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setMedsOpen(!medsOpen) } }}>
-          <rect x={0} y={layout.medsY} width={L - 8} height={laneH} fill="transparent" />
-          <circle cx={10} cy={medsMid} r="4" fill="var(--s6)" />
-          <text x={22} y={medsMid + 4} fontSize="12" fill="var(--ink)">Supplements & meds {medsOpen ? '▾' : '▸'}</text>
-        </g>
-        <line x1={0} x2={w - R} y1={layout.medsY - 4} y2={layout.medsY - 4} stroke="var(--grid)" />
+        <line x1={0} x2={w - R} y1={layout.sched[0].y - 4} y2={layout.sched[0].y - 4} stroke="var(--grid)" />
+        {layout.sched.map((s) => {
+          const mid = s.y + laneH / 2
+          return (
+            <g key={s.key}>
+              <g role="button" tabIndex={0} aria-expanded={s.open} aria-label={`${s.label} list`} style={{ cursor: 'pointer' }}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => toggle(s.key)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(s.key) } }}>
+                <rect x={0} y={s.y} width={L - 8} height={laneH} fill="transparent" />
+                <circle cx={10} cy={mid} r="4" fill={s.color} />
+                <text x={22} y={mid + 4} fontSize="12" fill="var(--ink)">{s.label} {s.open ? '▾' : '▸'}</text>
+              </g>
+              {s.rows.length === 0 && <text x={L} y={mid + 4} fontSize="11" fill="var(--ink-2)">None in this period</text>}
+              {scheduleLine(s)}
+              {s.open && itemRows(s)}
+            </g>
+          )
+        })}
         <circle cx={10} cy={layout.routY + 11} r="4" fill="var(--s7)" />
         <text x={22} y={layout.routY + 15} fontSize="12" fill="var(--ink)">Routines</text>
         <line x1={0} x2={w - R} y1={layout.routY - 4} y2={layout.routY - 4} stroke="var(--grid)" />
-        {layout.meds.length === 0 && <text x={L} y={medsMid + 4} fontSize="11" fill="var(--ink-2)">None in this period</text>}
-        {scheduleLine}
-        {medsOpen && medRows}
         {layout.routines.length === 0 && <text x={L} y={layout.routY + 15} fontSize="11" fill="var(--ink-2)">None in this period</text>}
         {bars(layout.routines, layout.routY, 'var(--s7)')}
         {visible.map((e) => {

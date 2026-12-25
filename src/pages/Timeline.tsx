@@ -6,7 +6,7 @@ import { EVENT_LABELS, KIND_LABELS, type HealthEvent, type Intervention, type Me
 import { LANES, TimelineChart, laneFor } from '../components/TimelineChart'
 import { EventForm, InterventionForm } from '../components/Forms'
 import { StartForm } from '../components/SupplementForms'
-import { changesOf, changeReason, changeSummary, changeText, doseText, isMed, scheduleSteps, type Change } from '../lib/interventions'
+import { changesOf, changeReason, changeSummary, changeText, doseText, kindColor, scheduleOf, schedulesOf, type Change, type Schedule } from '../lib/interventions'
 
 const RANGES = [{ k: '1y', label: '1 year', y: 1 }, { k: '3y', label: '3 years', y: 3 }, { k: '5y', label: '5 years', y: 5 }, { k: 'all', label: 'All', y: 0 }]
 const shift = (iso: string, years: number) => { const d = new Date(iso); d.setFullYear(d.getFullYear() - years); return d.toISOString().slice(0, 10) }
@@ -14,7 +14,7 @@ const shift = (iso: string, years: number) => { const d = new Date(iso); d.setFu
 type FeedItem = { date: string; key: string } & (
   | { kind: 'event'; e: HealthEvent }
   | { kind: 'change'; c: Change }
-  | { kind: 'schedule'; changes: Change[] })
+  | { kind: 'schedule'; changes: Change[]; label: string; color: string })
 
 export function TimelinePage() {
   const { person, practitioners, facilities, biomarkerById } = useApp()
@@ -26,7 +26,7 @@ export function TimelinePage() {
   const [pracId, setPracId] = useState('')
   const [editEvent, setEditEvent] = useState<HealthEvent | null | 'new'>(null)
   const [editInt, setEditInt] = useState<Intervention | null | 'new'>(null)
-  const [stepDate, setStepDate] = useState<string | null>(null)
+  const [selected, setSelected] = useState<{ key: string; date: string } | null>(null)
   const [openDays, setOpenDays] = useState<Set<string>>(new Set())
   const [addMed, setAddMed] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -60,28 +60,31 @@ export function TimelinePage() {
   const feed = useMemo(() => {
     const items: FeedItem[] = []
     for (const e of events) {
-      if (lane !== 'all' && lane !== 'meds' && lane !== 'routines' && laneFor(e.event_type).key !== lane) continue
-      if (lane === 'meds' || lane === 'routines') continue
+      if (lane !== 'all' && laneFor(e.event_type).key !== lane) continue
       if (pracId && e.practitioner_id !== pracId) continue
       items.push({ kind: 'event', e, date: e.occurred_on, key: e.id })
     }
-    const meds = new Map<string, Change[]>() // several on one day are shown as one line until opened
+    const days = new Map<string, { schedule: Pick<Schedule, 'key' | 'label' | 'color'>; date: string; changes: Change[] }>() // several on one day are shown as one line until opened
     for (const c of changesOf(interventions)) {
       const i = c.item
-      const med = isMed(i)
-      if (lane !== 'all' && !((lane === 'meds' && med) || (lane === 'routines' && !med))) continue
+      const schedule = scheduleOf(i)
+      if (lane !== 'all' && lane !== (schedule?.key ?? 'routines')) continue
       if (pracId && i.practitioner_id !== pracId) continue
-      if (med) meds.set(c.date, [...(meds.get(c.date) ?? []), c])
+      if (schedule) {
+        const key = `${schedule.key}-${c.date}`
+        days.set(key, { schedule, date: c.date, changes: [...(days.get(key)?.changes ?? []), c] })
+      }
       else items.push({ kind: 'change', c, date: c.date, key: c.key })
     }
-    for (const [date, changes] of meds) {
-      items.push(changes.length > 1 ? { kind: 'schedule', changes, date, key: `meds-${date}` } : { kind: 'change', c: changes[0], date, key: changes[0].key })
+    for (const [key, { schedule, date, changes }] of days) {
+      items.push(changes.length > 1 ? { kind: 'schedule', changes, date, key, label: schedule.label, color: schedule.color } : { kind: 'change', c: changes[0], date, key: changes[0].key })
     }
     return items.filter((x) => x.date >= from).sort((a, b) => b.date.localeCompare(a.date))
   }, [events, interventions, lane, pracId, from])
 
-  const steps = useMemo(() => scheduleSteps(interventions.filter(isMed)), [interventions])
-  const step = steps.find((s) => s.date === stepDate)
+  const schedules = useMemo(() => schedulesOf(interventions), [interventions])
+  const stepSchedule = schedules.find((s) => s.key === selected?.key)
+  const step = stepSchedule?.steps.find((s) => s.date === selected?.date)
   const toggleDay = (d: string) => setOpenDays((s) => { const n = new Set(s); if (!n.delete(d)) n.add(d); return n })
 
   if (!person) return null
@@ -109,13 +112,13 @@ export function TimelinePage() {
             <div className="row" style={{ marginBottom: 10 }}>
               {RANGES.map((r) => <button key={r.k} className={`chip ${range === r.k ? 'on' : ''}`} onClick={() => setRange(r.k)}>{r.label}</button>)}
             </div>
-            <TimelineChart events={events} interventions={interventions} steps={steps} stepDate={stepDate} onStep={setStepDate} from={from} to={toPadded}
+            <TimelineChart events={events} interventions={interventions} schedules={schedules} selected={selected} onSelect={setSelected} from={from} to={toPadded}
               onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} />
-            {step && (
+            {step && stepSchedule && (
               <div className="step">
                 <div className="row between">
-                  <h3 style={{ margin: 0 }}>Supplements & meds, {fmtDate(step.date)} to {step.until ? fmtDate(step.until) : 'now'}</h3>
-                  <button className="link small" onClick={() => setStepDate(null)}>Close</button>
+                  <h3 style={{ margin: 0 }}>{stepSchedule.label}, {fmtDate(step.date)} to {step.until ? fmtDate(step.until) : 'now'}</h3>
+                  <button className="link small" onClick={() => setSelected(null)}>Close</button>
                 </div>
                 <div className="grid2" style={{ marginTop: 8 }}>
                   <div><div className="muted small">Changed on {fmtDate(step.date)}</div>
@@ -133,7 +136,7 @@ export function TimelinePage() {
               <div className="row">
                 <button className={`chip ${lane === 'all' ? 'on' : ''}`} onClick={() => setLane('all')}>Everything</button>
                 {LANES.map((l) => <button key={l.key} className={`chip ${lane === l.key ? 'on' : ''}`} onClick={() => setLane(l.key)}>{l.label}</button>)}
-                <button className={`chip ${lane === 'meds' ? 'on' : ''}`} onClick={() => setLane('meds')}>Supplements & meds</button>
+                {schedules.map((s) => <button key={s.key} className={`chip ${lane === s.key ? 'on' : ''}`} onClick={() => setLane(s.key)}>{s.label}</button>)}
                 <button className={`chip ${lane === 'routines' ? 'on' : ''}`} onClick={() => setLane('routines')}>Routines</button>
               </div>
               <select style={{ width: 200 }} value={pracId} onChange={(e) => setPracId(e.target.value)} aria-label="Filter by doctor">
@@ -147,11 +150,11 @@ export function TimelinePage() {
                 <div className="muted small num">{fmtDate(x.date)}</div>
                 <div>
                   <div className="row" style={{ gap: 8 }}>
-                    <span className="badge"><i className="dot" style={{ background: 'var(--s6)' }} />Supplements & meds</span>
+                    <span className="badge"><i className="dot" style={{ background: x.color }} />{x.label}</span>
                     <b>{changeSummary(x.changes)}</b>
-                    <button className="link small" aria-expanded={openDays.has(x.date)} onClick={() => toggleDay(x.date)}>{openDays.has(x.date) ? 'Hide list' : 'Show list'}</button>
+                    <button className="link small" aria-expanded={openDays.has(x.key)} onClick={() => toggleDay(x.key)}>{openDays.has(x.key) ? 'Hide list' : 'Show list'}</button>
                   </div>
-                  {openDays.has(x.date) && x.changes.map((c) => (
+                  {openDays.has(x.key) && x.changes.map((c) => (
                     <div className="small" style={{ marginTop: 4 }} key={c.key}>{changeText(c)} <button className="link small" onClick={() => setEditInt(c.item)}>Edit</button>
                       {changeReason(c) && <span className="muted"> {changeReason(c)}</span>}</div>
                   ))}
@@ -189,7 +192,7 @@ export function TimelinePage() {
                 <div className="muted small num">{fmtDate(x.date)}</div>
                 <div>
                   <div className="row" style={{ gap: 8 }}>
-                    <span className="badge"><i className="dot" style={{ background: isMed(x.c.item) ? 'var(--s6)' : 'var(--s7)' }} />{KIND_LABELS[x.c.item.kind]}</span>
+                    <span className="badge"><i className="dot" style={{ background: kindColor(x.c.item) }} />{KIND_LABELS[x.c.item.kind]}</span>
                     <b>{changeText(x.c)}</b>
                     <button className="link small" onClick={() => setEditInt(x.c.item)}>Edit</button>
                   </div>

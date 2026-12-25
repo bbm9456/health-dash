@@ -1,7 +1,9 @@
 export type EventType =
   | 'visit' | 'lab_draw' | 'imaging' | 'dexa' | 'procedure' | 'diagnosis'
   | 'vaccination' | 'hospitalization' | 'genetic_test' | 'other'
-export type InterventionKind = 'supplement' | 'medication' | 'exercise' | 'diet' | 'sleep' | 'other'
+/** What can be on the pick list; the other kinds are routines. */
+export type CatalogKind = 'supplement' | 'medication' | 'peptide'
+export type InterventionKind = CatalogKind | 'exercise' | 'diet' | 'sleep' | 'other'
 
 export interface Household { id: string; name: string }
 export interface Person {
@@ -52,9 +54,9 @@ export interface Intervention {
   reason: string | null; practitioner_id: string | null
   catalog_id: string | null; stop_date_unknown: boolean; stop_reason: string | null
 }
-/** A supplement or medication on a person's pick list. */
+/** A supplement, medication or peptide on a person's pick list. */
 export interface CatalogItem {
-  id: string; person_id: string; kind: 'supplement' | 'medication'; name: string; brand: string | null
+  id: string; person_id: string; kind: CatalogKind; name: string; brand: string | null
   default_dose: string | null; default_frequency: string | null; notes: string | null; hidden: boolean
 }
 export interface Variant {
@@ -71,8 +73,9 @@ export const EVENT_LABELS: Record<EventType, string> = {
   procedure: 'Procedure', diagnosis: 'Diagnosis', vaccination: 'Vaccination',
   hospitalization: 'Hospitalization', genetic_test: 'Genetic test', other: 'Other',
 }
+export const CATALOG_KINDS: CatalogKind[] = ['supplement', 'medication', 'peptide']
 export const KIND_LABELS: Record<InterventionKind, string> = {
-  supplement: 'Supplement', medication: 'Medication', exercise: 'Exercise routine',
+  supplement: 'Supplement', medication: 'Medication', peptide: 'Peptide', exercise: 'Exercise routine',
   diet: 'Diet', sleep: 'Sleep', other: 'Other',
 }
 export const CATEGORY_LABELS: Record<string, string> = {
