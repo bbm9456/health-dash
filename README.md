@@ -48,3 +48,31 @@ has read, marks items sensitive, and downloads the health summary as Markdown or
 - `src/lib/health.ts` builds the answers for both the function and the app's download, and takes statuses from `series.ts`, so
   they match the Biomarkers page. Deploy the function again after changing `health.ts`, `series.ts` or `match.ts`:
   `supabase functions deploy health-mcp --no-verify-jwt` (it checks its own keys, not Supabase logins).
+
+## Oura Ring wearables (Phase 1)
+
+Oura data lives in its own daily-data layer (`oura_connections`, `wearable_records`, `wearable_daily`) plus server-only
+tables in the `private` schema (`private.oura_tokens`, `private.oura_oauth_states`, `private.oura_events`,
+`private.oura_webhook_subscriptions`). Wearable data is kept out of `measurements` and is not readable by `ai_reader` keys.
+
+### Oura Developer Portal URLs
+- **Redirect URIs**: `https://health-dash-azure.vercel.app/oura/callback` (and `http://localhost:5173/oura/callback` for local dev)
+- **Privacy Policy URL**: `https://health-dash-azure.vercel.app/privacy`
+- **Webhook Callback URL**: `https://hvuoclgqnfyzgltnrckr.supabase.co/functions/v1/oura-webhook`
+
+### Supabase setup & deploy
+1. Apply migration `supabase/migrations/0010_oura_wearables.sql` to project `hvuoclgqnfyzgltnrckr`.
+2. Set Edge Function secrets:
+   - `OURA_CLIENT_ID`
+   - `OURA_CLIENT_SECRET`
+   - `OURA_TOKEN_ENCRYPTION_KEY` (32+ random chars for AES-256-GCM token encryption at rest)
+   - `OURA_WEBHOOK_VERIFICATION_TOKEN` (random string for Oura webhook verification)
+   - `OURA_CRON_SECRET` (random bearer secret for the daily safety-net sync)
+3. Deploy the three Edge Functions:
+   ```
+   supabase functions deploy oura-connect
+   supabase functions deploy oura-webhook --no-verify-jwt
+   supabase functions deploy oura-daily-sync --no-verify-jwt
+   ```
+4. In Settings (as a household admin), click **Register webhooks** once to create all 48 app-level Oura subscriptions.
+5. Schedule `oura-daily-sync` once a day (via Supabase `pg_cron` + `pg_net` calling `POST https://hvuoclgqnfyzgltnrckr.supabase.co/functions/v1/oura-daily-sync` with `Authorization: Bearer <OURA_CRON_SECRET>`).

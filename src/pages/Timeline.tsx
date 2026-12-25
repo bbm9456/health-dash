@@ -5,10 +5,27 @@ import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import { EVENT_LABELS, KIND_LABELS, type HealthEvent, type Intervention, type Measurement } from '../lib/types'
 import { CardSkeleton } from '../components/Skeleton'
-import { LANES, TimelineChart, laneFor } from '../components/TimelineChart'
+import { LANES, TimelineChart, laneFor, type WearableLaneData } from '../components/TimelineChart'
 import { EventForm, InterventionForm } from '../components/Forms'
 import { StartForm } from '../components/SupplementForms'
 import { changesOf, changeReason, changeSummary, changeText, doseText, kindColor, scheduleOf, schedulesOf, type Change, type Schedule } from '../lib/interventions'
+import {
+  fetchWearableDaily,
+  fetchWearableRecords,
+  fmtSigned,
+  fmtSleepHours,
+  withRollingAvg,
+  type WearableDaily,
+  type WearableRecord,
+} from '../lib/wearables'
+
+const WEARABLE_LANES = [
+  { slug: 'oura_hrv', label: 'HRV', unit: 'ms', color: 'var(--s1)' },
+  { slug: 'oura_lowest_hr', label: 'Lowest HR', unit: 'bpm', color: 'var(--s3)' },
+  { slug: 'oura_sleep_duration', label: 'Sleep duration', unit: 'hr', color: 'var(--s7)', formatValue: (v: number) => fmtSleepHours(v) },
+  { slug: 'oura_readiness_score', label: 'Readiness', unit: '', color: 'var(--s6)' },
+  { slug: 'oura_temp_deviation', label: 'Temp deviation', unit: '°C', color: 'var(--s2)', formatValue: (v: number) => `${fmtSigned(v, 2)} °C` },
+] as const
 
 const RANGES = [{ k: '1y', label: '1 year', y: 1 }, { k: '3y', label: '3 years', y: 3 }, { k: '5y', label: '5 years', y: 5 }, { k: 'all', label: 'All', y: 0 }]
 const shift = (iso: string, years: number) => { const d = new Date(iso); d.setFullYear(d.getFullYear() - years); return d.toISOString().slice(0, 10) }
@@ -23,6 +40,9 @@ export function TimelinePage() {
   const [events, setEvents] = useState<HealthEvent[]>([])
   const [interventions, setInterventions] = useState<Intervention[]>([])
   const [meas, setMeas] = useState<Measurement[]>([])
+  const [wearDaily, setWearDaily] = useState<WearableDaily[]>([])
+  const [wearRecords, setWearRecords] = useState<WearableRecord[]>([])
+  const [wearMetric, setWearMetric] = useState<string>('oura_hrv')
   const [range, setRange] = useState('3y')
   const [lane, setLane] = useState<string>('all')
   const [pracId, setPracId] = useState('')
@@ -35,12 +55,15 @@ export function TimelinePage() {
 
   const load = useCallback(async () => {
     if (!person) return
-    const [e, i, m] = await Promise.all([
+    const [e, i, m, wd, wr] = await Promise.all([
       supabase.from('events').select('*').eq('person_id', person.id).order('occurred_on', { ascending: false }),
       supabase.from('interventions').select('*').eq('person_id', person.id).order('started_on', { ascending: false }),
       fetchMeasurements(person.id),
+      fetchWearableDaily(person.id, { slugs: WEARABLE_LANES.map((w) => w.slug) }).catch(() => [] as WearableDaily[]),
+      fetchWearableRecords(person.id, { dataTypes: ['rest_mode_period', 'enhanced_tag', 'tag'], limit: 400 }).catch(() => [] as WearableRecord[]),
     ])
     setEvents((e.data ?? []) as HealthEvent[]); setInterventions((i.data ?? []) as Intervention[]); setMeas(m)
+    setWearDaily(wd); setWearRecords(wr)
     setLoaded(true)
   }, [person])
   useEffect(() => { void load() }, [load])
@@ -85,6 +108,39 @@ export function TimelinePage() {
   }, [events, interventions, lane, pracId, from])
 
   const schedules = useMemo(() => schedulesOf(interventions), [interventions])
+  const wearableLane = useMemo<WearableLaneData | null>(() => {
+    if (!wearDaily.length || wearMetric === 'off') return null
+    const cfg = WEARABLE_LANES.find((w) => w.slug === wearMetric) ?? WEARABLE_LANES[0]
+    const pts = withRollingAvg(wearDaily.filter((r) => r.metric_slug === cfg.slug), 7)
+    const restPeriods = wearRecords
+      .filter((r) => r.data_type === 'rest_mode_period')
+      .map((r) => ({
+        id: r.id,
+        start: (typeof r.payload.start_day === 'string' ? r.payload.start_day : r.day) ?? '',
+        end: (typeof r.payload.end_day === 'string' ? r.payload.end_day : typeof r.payload.start_day === 'string' ? r.payload.start_day : r.day) ?? '',
+      }))
+      .filter((x) => !!x.start)
+    const tags = wearRecords
+      .filter((r) => r.data_type === 'enhanced_tag' || r.data_type === 'tag')
+      .map((r) => {
+        const day = (typeof r.payload.start_day === 'string' ? r.payload.start_day : r.day) ?? ''
+        const comment = typeof r.payload.comment === 'string' && r.payload.comment.trim() ? r.payload.comment.trim() : null
+        const custom = typeof r.payload.custom_name === 'string' && r.payload.custom_name.trim() ? r.payload.custom_name.trim() : null
+        const code = typeof r.payload.tag_type_code === 'string' ? r.payload.tag_type_code.replace(/^tag_generic_/, '').replace(/_/g, ' ') : null
+        const text = typeof r.payload.text === 'string' && r.payload.text.trim() ? r.payload.text.trim() : null
+        return { id: r.id, day, label: custom || comment || text || code || 'Tag' }
+      })
+      .filter((x) => !!x.day)
+    return {
+      label: cfg.label,
+      unit: cfg.unit,
+      color: cfg.color,
+      points: pts,
+      restPeriods,
+      tags,
+      formatValue: 'formatValue' in cfg ? cfg.formatValue : undefined,
+    }
+  }, [wearDaily, wearRecords, wearMetric])
   const stepSchedule = schedules.find((s) => s.key === selected?.key)
   const step = stepSchedule?.steps.find((s) => s.date === selected?.date)
   const toggleDay = (d: string) => setOpenDays((s) => { const n = new Set(s); if (!n.delete(d)) n.add(d); return n })
@@ -120,10 +176,25 @@ export function TimelinePage() {
               <div className="row">
                 {RANGES.map((r) => <button type="button" key={r.k} className={`chip ${range === r.k ? 'on' : ''}`} onClick={() => setRange(r.k)}>{r.label}</button>)}
               </div>
-              <span className="xs muted">Click any dot or bar to view details</span>
+              <div className="row" style={{ gap: 10 }}>
+                {wearDaily.length > 0 && (
+                  <select
+                    style={{ width: 'auto' }}
+                    aria-label="Oura trend lane"
+                    value={wearMetric}
+                    onChange={(e) => setWearMetric(e.target.value)}
+                  >
+                    {WEARABLE_LANES.map((w) => (
+                      <option key={w.slug} value={w.slug}>Oura lane: {w.label}</option>
+                    ))}
+                    <option value="off">Oura lane: Off</option>
+                  </select>
+                )}
+                <span className="xs muted">Click any dot or bar to view details</span>
+              </div>
             </div>
             <TimelineChart events={events} interventions={interventions} schedules={schedules} selected={selected} onSelect={setSelected} from={from} to={toPadded}
-              onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} />
+              onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} wearable={wearableLane} />
             {step && stepSchedule && (
               <div className="step">
                 <div className="row between">

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, ShieldCheck } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useApp } from '../lib/app'
+import { OuraConnectionCard } from '../components/OuraConnectionCard'
 
 export function SettingsPage() {
   const { session } = useApp()
@@ -40,7 +41,8 @@ export function SettingsPage() {
           <div className="muted">Signed in as {session.user.email}</div>
         </div>
       </div>
-      <div className="card" style={{ maxWidth: 580 }}>
+      <OuraConnectionCard />
+      <div className="card" style={{ maxWidth: 680 }}>
         <div className="row" style={{ gap: 8, marginBottom: 10 }}>
           <ShieldCheck size={18} style={{ color: 'var(--accent)' }} />
           <h2 style={{ margin: 0 }}>Two-step verification</h2>
@@ -69,7 +71,7 @@ export function SettingsPage() {
         )}
         {err && <div className="err">{err}</div>}
       </div>
-      <div className="card" style={{ maxWidth: 580 }}>
+      <div className="card" style={{ maxWidth: 680 }}>
         <h2>Password</h2>
         <PasswordChange />
       </div>

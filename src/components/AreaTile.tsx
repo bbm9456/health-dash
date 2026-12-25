@@ -38,7 +38,17 @@ function Trend({ r }: { r: Row }) {
   )
 }
 
-export function AreaTile({ area, summary, onSetRange }: { area: Area; summary: AreaSummary; onSetRange: (r: Row) => void }) {
+export function AreaTile({
+  area,
+  summary,
+  onSetRange,
+  extra,
+}: {
+  area: Area
+  summary: AreaSummary
+  onSetRange: (r: Row) => void
+  extra?: ReactNode
+}) {
   const { lead, others, older, overdue } = summary
   const accent = lead ? statusColor(lead.status) : 'var(--grid)'
 
@@ -72,9 +82,13 @@ export function AreaTile({ area, summary, onSetRange }: { area: Area; summary: A
 
   if (!lead) {
     return (
-      <div className="card tile" style={{ '--tile-accent': 'var(--grid)' } as CSSProperties}>
+      <div className="card tile" style={{ '--tile-accent': extra ? 'var(--accent)' : 'var(--grid)' } as CSSProperties}>
         {title}
-        <div className="muted small" style={{ padding: '14px 0 6px' }}>No results recorded yet.</div>
+        {extra ? (
+          <div style={{ paddingTop: 4 }}>{extra}</div>
+        ) : (
+          <div className="muted small" style={{ padding: '14px 0 6px' }}>No results recorded yet.</div>
+        )}
       </div>
     )
   }
@@ -136,6 +150,7 @@ export function AreaTile({ area, summary, onSetRange }: { area: Area; summary: A
         {overdue.length > 0 && (
           <div>Over a year old: {overdue.map((r) => `${nameOf(r)} (${year(r)})`).join(', ')}</div>
         )}
+        {extra}
       </div>
     </div>
   )

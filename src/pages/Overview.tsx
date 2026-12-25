@@ -8,10 +8,19 @@ import { changeSummary, changeText, schedulesOf } from '../lib/interventions'
 import { currentTarget, latestRows, needsAttention, type Row } from '../lib/series'
 import { EVENT_LABELS, type HealthEvent, type Intervention, type Measurement, type Target } from '../lib/types'
 import { AreaTile } from '../components/AreaTile'
+import { SleepRecoveryTile } from '../components/SleepRecoveryTile'
 import { TilesSkeleton } from '../components/Skeleton'
 import { TargetForm } from '../components/TargetForm'
 import { laneFor } from '../components/TimelineChart'
 import { TimelineStrip } from '../components/TimelineStrip'
+import {
+  compareToBaseline,
+  fetchOuraConnection,
+  fetchWearableDaily,
+  shiftIsoDays,
+  type OuraConnection,
+  type WearableDaily,
+} from '../lib/wearables'
 
 const STRIP_YEARS = 2
 const RECENT = 6
@@ -22,6 +31,8 @@ export function OverviewPage() {
   const [targets, setTargets] = useState<Target[]>([])
   const [events, setEvents] = useState<HealthEvent[]>([])
   const [interventions, setInterventions] = useState<Intervention[]>([])
+  const [ouraConn, setOuraConn] = useState<OuraConnection | null>(null)
+  const [wearableDaily, setWearableDaily] = useState<WearableDaily[]>([])
   const [loaded, setLoaded] = useState(false)
   const [err, setErr] = useState('')
   const [rangeFor, setRangeFor] = useState<Row | null>(null)
@@ -29,15 +40,22 @@ export function OverviewPage() {
   const load = useCallback(async () => {
     if (!person) return
     try {
-      const [m, t, e, i] = await Promise.all([
+      const sinceDay = shiftIsoDays(today(), -120)
+      const [m, t, e, i, oc, wd] = await Promise.all([
         fetchMeasurements(person.id),
         supabase.from('targets').select('*').eq('person_id', person.id),
         supabase.from('events').select('*').eq('person_id', person.id).order('occurred_on', { ascending: false }),
         supabase.from('interventions').select('*').eq('person_id', person.id),
+        fetchOuraConnection(person.id).catch(() => null),
+        fetchWearableDaily(person.id, {
+          slugs: ['oura_hrv', 'oura_lowest_hr', 'oura_sleep_duration', 'oura_vo2_max'],
+          sinceDay,
+        }).catch(() => [] as WearableDaily[]),
       ])
       const failed = t.error ?? e.error ?? i.error
       if (failed) throw failed
       setMeas(m); setTargets(t.data as Target[]); setEvents(e.data as HealthEvent[]); setInterventions(i.data as Intervention[])
+      setOuraConn(oc); setWearableDaily(wd)
       setErr('')
     } catch (x) {
       setErr((x as { message?: string }).message ?? 'Unknown error')
@@ -70,7 +88,29 @@ export function OverviewPage() {
   if (!person) return null
   if (!loaded) return <TilesSkeleton />
 
-  const empty = !meas.length && !events.length && !interventions.length
+  const empty = !meas.length && !events.length && !interventions.length && !wearableDaily.length
+  const fitnessLowestHr = useMemo(
+    () => compareToBaseline(wearableDaily.filter((r) => r.metric_slug === 'oura_lowest_hr')),
+    [wearableDaily],
+  )
+  const fitnessVo2 = useMemo(
+    () => compareToBaseline(wearableDaily.filter((r) => r.metric_slug === 'oura_vo2_max')),
+    [wearableDaily],
+  )
+  const fitnessExtra = (fitnessLowestHr.recentAvg != null || fitnessVo2.latestValue != null) ? (
+    <div className="row" style={{ gap: 6, marginTop: 2 }}>
+      {fitnessLowestHr.recentAvg != null && (
+        <Link to="/sleep" className="over tile-tag num">
+          Oura lowest HR {fitnessLowestHr.recentAvg.toFixed(0)} bpm (7d)
+        </Link>
+      )}
+      {fitnessVo2.latestValue != null && (
+        <Link to="/sleep" className="over tile-tag num">
+          Oura VO2max est. {fitnessVo2.latestValue.toFixed(0)} mL/kg/min
+        </Link>
+      )}
+    </div>
+  ) : undefined
   return (
     <div>
       <div className="page-head">
@@ -155,7 +195,16 @@ export function OverviewPage() {
           )}
 
           <div className="tiles">
-            {tiles.map(({ area, summary }) => <AreaTile key={area.key} area={area} summary={summary} onSetRange={setRangeFor} />)}
+            {tiles.map(({ area, summary }) => (
+              <AreaTile
+                key={area.key}
+                area={area}
+                summary={summary}
+                onSetRange={setRangeFor}
+                extra={area.key === 'fitness' ? fitnessExtra : undefined}
+              />
+            ))}
+            <SleepRecoveryTile connection={ouraConn} daily={wearableDaily} />
           </div>
 
           <div className="card">

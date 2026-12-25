@@ -1087,6 +1087,7 @@ button.sorthead:hover { color: var(--ink); background: none; }
   border-top-color: var(--accent);
   animation: spin 750ms linear infinite;
 }
+.spin { animation: spin 900ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Sticky save bar (Import review) */

@@ -82,5 +82,6 @@ export const CATEGORY_LABELS: Record<string, string> = {
   lipids: 'Lipids', metabolic: 'Metabolic', kidney: 'Kidney', liver: 'Liver',
   electrolytes: 'Electrolytes & minerals', cbc: 'Blood count', iron: 'Iron',
   minerals: 'Minerals', fatty_acids: 'Fatty acids', inflammation: 'Inflammation', thyroid: 'Thyroid', hormones: 'Hormones', vitamins: 'Vitamins & nutrients',
-  body_composition: 'Body composition (DEXA)', vitals: 'Vitals & fitness', custom: 'Custom',
+  body_composition: 'Body composition (DEXA)', vitals: 'Vitals & fitness',
+  wearable_sleep: 'Sleep & recovery (Oura)', wearable_activity: 'Activity & fitness (Oura)', custom: 'Custom',
 }

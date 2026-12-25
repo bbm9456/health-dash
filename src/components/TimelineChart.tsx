@@ -1,7 +1,17 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { fmtDate, today } from '../lib/app'
+import { fmtDate, fmtNum, today } from '../lib/app'
 import { changeSummary, doseText, groupPeriods, isMed, isOngoing, type Schedule } from '../lib/interventions'
 import { EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention } from '../lib/types'
+
+export interface WearableLaneData {
+  label: string
+  unit: string
+  color: string
+  points: { day: string; value: number; avg7: number | null }[]
+  restPeriods: { id: string; start: string; end: string }[]
+  tags: { id: string; day: string; label: string }[]
+  formatValue?: (v: number) => string
+}
 
 export const LANES: { key: string; label: string; color: string; types: EventType[] }[] = [
   { key: 'visit', label: 'Visits', color: 'var(--s1)', types: ['visit'] },
@@ -19,10 +29,11 @@ const ms = (iso: string) => {
   return Date.UTC(y, m - 1, d)
 }
 
-export function TimelineChart({ events, interventions, schedules, selected, onSelect, from, to, onEvent, onIntervention }: {
+export function TimelineChart({ events, interventions, schedules, selected, onSelect, from, to, onEvent, onIntervention, wearable }: {
   events: HealthEvent[]; interventions: Intervention[]; from: string; to: string
   schedules: Schedule[]; selected: { key: string; date: string } | null; onSelect: (s: { key: string; date: string } | null) => void
   onEvent: (e: HealthEvent) => void; onIntervention: (i: Intervention) => void
+  wearable?: WearableLaneData | null
 }) {
   const wrap = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(900)
@@ -56,8 +67,11 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
     })
     y += 6
     const routY = y + 8; y = routY + Math.max(1, routines.length) * barH + 8
-    return { lanes, sched, routines, routY, height: y + 6 }
-  }, [interventions, schedules, x0, x1, open])
+    const wearY = wearable ? y + 10 : null
+    const wearH = 58
+    if (wearY != null) y = wearY + wearH + 8
+    return { lanes, sched, routines, routY, wearY, wearH, height: y + 6 }
+  }, [interventions, schedules, x0, x1, open, wearable])
 
   const ticks = useMemo(() => {
     const out: { x: number; label: string }[] = []
@@ -217,6 +231,112 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
         <line x1={0} x2={w - R} y1={layout.routY - 4} y2={layout.routY - 4} stroke="var(--grid)" />
         {layout.routines.length === 0 && <text x={L} y={layout.routY + 16} fontSize="11" fill="var(--ink-3)">None in this period</text>}
         {bars(layout.routines, layout.routY, 'var(--s7)')}
+
+        {wearable && layout.wearY != null && (() => {
+          const top = layout.wearY
+          const h = layout.wearH
+          const visPts = wearable.points.filter((p) => ms(p.day) >= x0 && ms(p.day) <= x1)
+          const vals = visPts.flatMap((p) => (p.avg7 != null ? [p.value, p.avg7] : [p.value]))
+          const mn = vals.length ? Math.min(...vals) : 0
+          const mx = vals.length ? Math.max(...vals) : 1
+          const pad = (mx - mn || Math.abs(mx) || 1) * 0.12
+          const yMin = mn - pad
+          const yMax = mx + pad
+          const WY = (v: number) => top + 8 + (1 - (v - yMin) / (yMax - yMin || 1)) * (h - 16)
+          const fmt = wearable.formatValue ?? ((v: number) => `${fmtNum(v)} ${wearable.unit}`.trim())
+
+          // Build 7-day average path segments (breaking on >7 day gaps)
+          const segs: string[] = []
+          let cur = ''
+          for (let i = 0; i < visPts.length; i++) {
+            const v = visPts[i].avg7 ?? visPts[i].value
+            const gap = i > 0 && ms(visPts[i].day) - ms(visPts[i - 1].day) > 7 * 86400000
+            if (gap && cur) { segs.push(cur); cur = '' }
+            cur += `${!cur || gap ? 'M' : 'L'}${X(ms(visPts[i].day)).toFixed(1)},${WY(v).toFixed(1)}`
+          }
+          if (cur) segs.push(cur)
+
+          const visRest = wearable.restPeriods.filter((r) => ms(r.end) >= x0 && ms(r.start) <= x1)
+          const visTags = wearable.tags.filter((tg) => ms(tg.day) >= x0 && ms(tg.day) <= x1)
+
+          return (
+            <g>
+              <line x1={0} x2={w - R} y1={top - 4} y2={top - 4} stroke="var(--grid)" />
+              <circle cx={10} cy={top + 18} r="4" fill={wearable.color} />
+              <text x={22} y={top + 22} fontSize="12" fontWeight="500" fill="var(--ink)">{wearable.label}</text>
+              <text x={22} y={top + 37} fontSize="10.5" fill="var(--ink-3)">7-day avg · Oura</text>
+
+              {visRest.map((r) => {
+                const rx1 = X(ms(r.start))
+                const rx2 = Math.max(rx1 + 5, X(ms(r.end)))
+                return (
+                  <rect
+                    key={r.id}
+                    x={rx1}
+                    y={top + 2}
+                    width={rx2 - rx1}
+                    height={h - 4}
+                    rx="4"
+                    fill="var(--warning-bg)"
+                    onMouseMove={(ev) => show(ev, 'Oura Rest Mode', `${fmtDate(r.start)} to ${fmtDate(r.end)}`)}
+                    onMouseLeave={() => setTip(null)}
+                  />
+                )
+              })}
+
+              {visPts.length === 0 ? (
+                <text x={L} y={top + 26} fontSize="11" fill="var(--ink-3)">No Oura readings in this period</text>
+              ) : (
+                <>
+                  <text x={L - 8} y={top + 14} textAnchor="end" fontSize="10" fill="var(--ink-3)" className="num">{fmtNum(mx)}</text>
+                  <text x={L - 8} y={top + h - 6} textAnchor="end" fontSize="10" fill="var(--ink-3)" className="num">{fmtNum(mn)}</text>
+                  {visPts.map((p) => (
+                    <circle key={p.day} cx={X(ms(p.day))} cy={WY(p.value)} r="1.8" fill={wearable.color} fillOpacity="0.32" />
+                  ))}
+                  {segs.map((d, i) => (
+                    <path key={i} d={d} fill="none" stroke={wearable.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+                  ))}
+                  <rect
+                    x={L}
+                    y={top}
+                    width={w - L - R}
+                    height={h}
+                    fill="transparent"
+                    onMouseMove={(ev) => {
+                      const r = wrap.current!.getBoundingClientRect()
+                      const mxPos = ev.clientX - r.left
+                      let best = visPts[0]
+                      let bd = Infinity
+                      for (const p of visPts) {
+                        const dd = Math.abs(X(ms(p.day)) - mxPos)
+                        if (dd < bd) { bd = dd; best = p }
+                      }
+                      if (best) {
+                        show(ev, `${wearable.label} · ${fmtDate(best.day)}`, `7d avg ${fmt(best.avg7 ?? best.value)} · Day ${fmt(best.value)}`)
+                      }
+                    }}
+                    onMouseLeave={() => setTip(null)}
+                  />
+                </>
+              )}
+
+              {visTags.map((tg) => {
+                const tx = X(ms(tg.day))
+                const ty = top + 10
+                return (
+                  <g
+                    key={tg.id}
+                    style={{ cursor: 'pointer' }}
+                    onMouseMove={(ev) => show(ev, `Oura tag: ${tg.label}`, fmtDate(tg.day))}
+                    onMouseLeave={() => setTip(null)}
+                  >
+                    <rect x={tx - 4} y={ty - 4} width="8" height="8" rx="1.5" transform={`rotate(45 ${tx} ${ty})`} fill="var(--s4)" stroke="var(--surface)" strokeWidth="1.2" />
+                  </g>
+                )
+              })}
+            </g>
+          )
+        })()}
 
         {visible.map((e) => {
           const lane = layout.lanes.find((l) => l.types.includes(e.event_type)) ?? layout.lanes[4]

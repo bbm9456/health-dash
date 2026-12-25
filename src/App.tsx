@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import type { Session } from '@supabase/supabase-js'
 import {
+  BedDouble,
   CalendarRange,
   Dna,
   LayoutGrid,
@@ -38,6 +39,9 @@ import { ProvidersPage } from './pages/Providers'
 import { GeneticsPage } from './pages/Genetics'
 import { SettingsPage } from './pages/Settings'
 import { AiAccessPage } from './pages/AiAccess'
+import { SleepPage } from './pages/Sleep'
+import { OuraCallbackPage } from './pages/OuraCallback'
+import { PrivacyPage } from './pages/Privacy'
 
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined)
@@ -51,6 +55,9 @@ export default function App() {
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => { setSession(s); if (s) setTimeout(() => void checkMfa(), 0); else setNeedMfa(false) })
     return () => sub.subscription.unsubscribe()
   }, [])
+  if (window.location.pathname === '/privacy') {
+    return <BrowserRouter><PrivacyPage /></BrowserRouter>
+  }
   if (session === undefined) {
     return (
       <div className="auth-wrap">
@@ -142,6 +149,7 @@ function Shell() {
         <div className="nav-section">Health Record</div>
         {nav('/', 'Overview', <LayoutGrid />)}
         {nav('/timeline', 'Timeline', <CalendarRange />)}
+        {nav('/sleep', 'Sleep & recovery', <BedDouble />)}
         {nav('/biomarkers', 'Biomarkers', <TestTube2 />)}
         {nav('/body', 'Body scans', <ScanLine />)}
         {nav('/supplements', 'Supplements', <Pill />)}
@@ -176,6 +184,9 @@ function Shell() {
         <Routes>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/timeline" element={<TimelinePage />} />
+          <Route path="/sleep" element={<SleepPage />} />
+          <Route path="/oura/callback" element={<OuraCallbackPage />} />
+          <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/biomarkers" element={<BiomarkersPage />} />
           <Route path="/biomarkers/:id" element={<BiomarkerDetailPage />} />
           <Route path="/body" element={<BodyScansPage />} />
