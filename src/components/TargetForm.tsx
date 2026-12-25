@@ -46,7 +46,7 @@ export function TargetForm({ biomarkerId, name, unit, current, history, onClose,
         <div className="field"><label>At most {unit ? `(${unit})` : ''}</label><input type="number" step="any" value={high} onChange={(e) => setHigh(e.target.value)} /></div>
         <div className="field"><label>Starting</label><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></div>
       </div>
-      <div className="field"><label>Note (optional)</label><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Agreed with Dr. Patel" /></div>
+      <div className="field"><label>Note (optional)</label><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Agreed with Dr. Purohit" /></div>
       {err && <div className="err">{err}</div>}
       <div className="row" style={{ justifyContent: 'flex-end' }}><button onClick={onClose}>Cancel</button><button className="primary" onClick={save}>Save range</button></div>
       {history.length > 0 && (
