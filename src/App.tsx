@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import type { Session } from '@supabase/supabase-js'
 import {
-  Activity,
   CalendarRange,
   Dna,
   LayoutGrid,
@@ -21,6 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { BrandMark } from './components/BrandMark'
 import { supabase } from './lib/supabase'
 import { AppProvider, useApp } from './lib/app'
 import { useTheme, type ThemeMode } from './lib/theme'
@@ -107,7 +107,7 @@ function Shell() {
             <Menu size={18} />
           </button>
           <div className="row" style={{ gap: 8 }}>
-            <span className="brand-mark" style={{ width: 26, height: 26, borderRadius: 7 }}><Activity size={14} strokeWidth={2.4} /></span>
+            <BrandMark size={28} />
             <b style={{ fontFamily: 'var(--font-display)', fontSize: 15 }}>Health Dash</b>
           </div>
         </div>
@@ -122,7 +122,7 @@ function Shell() {
       <aside className={`side ${menuOpen ? 'open' : ''}`}>
         <div className="row between" style={{ flexWrap: 'nowrap', paddingRight: 2 }}>
           <div className="brand">
-            <span className="brand-mark"><Activity size={16} strokeWidth={2.4} /></span>
+            <BrandMark size={34} />
             <span>Health Dash</span>
           </div>
           {menuOpen && (

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Activity } from 'lucide-react'
+import { BrandMark } from '../components/BrandMark'
 import { supabase } from '../lib/supabase'
 import { useApp } from '../lib/app'
 
@@ -29,9 +29,7 @@ export function Onboarding() {
     <div className="auth-wrap">
       <div className="auth card" style={{ maxWidth: 460 }}>
         <div className="row" style={{ gap: 10, marginBottom: 14 }}>
-          <span className="brand-mark" style={{ width: 34, height: 34, borderRadius: 10 }}>
-            <Activity size={18} strokeWidth={2.4} />
-          </span>
+          <BrandMark size={40} />
           <div>
             <h1 style={{ fontSize: 21, margin: 0 }}>Welcome to Health Dash</h1>
             <div className="muted xs">Quick household setup</div>

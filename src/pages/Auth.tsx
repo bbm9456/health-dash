@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Activity, ShieldCheck } from 'lucide-react'
+import { ShieldCheck } from 'lucide-react'
+import { BrandMark } from '../components/BrandMark'
 import { supabase } from '../lib/supabase'
 
 export function AuthPage() {
@@ -25,9 +26,7 @@ export function AuthPage() {
     <div className="auth-wrap">
       <div className="auth card">
         <div className="row" style={{ gap: 10, marginBottom: 16 }}>
-          <span className="brand-mark" style={{ width: 34, height: 34, borderRadius: 10 }}>
-            <Activity size={18} strokeWidth={2.4} />
-          </span>
+          <BrandMark size={40} />
           <div>
             <h1 style={{ fontSize: 21, margin: 0 }}>Health Dash</h1>
             <div className="muted xs">Private family health record</div>
