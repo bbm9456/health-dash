@@ -4,6 +4,7 @@ import type { Session } from '@supabase/supabase-js'
 import {
   BedDouble,
   CalendarRange,
+  CircleHelp,
   Dna,
   LayoutGrid,
   LogOut,
@@ -26,6 +27,7 @@ import { BrandMark } from './components/BrandMark'
 import { MarkerSearch, SearchButton } from './components/MarkerSearch'
 import { supabase } from './lib/supabase'
 import { AppProvider, useApp } from './lib/app'
+import { ReviewProvider, useReview } from './lib/reviewContext'
 import { useTheme, type ThemeMode } from './lib/theme'
 import { AuthPage, MfaChallenge } from './pages/Auth'
 import { Onboarding } from './pages/Onboarding'
@@ -37,6 +39,7 @@ import { MarkerGroupPage } from './pages/MarkerGroup'
 import { BodyScansPage } from './pages/BodyScans'
 import { SupplementsPage } from './pages/Supplements'
 import { ImportPage } from './pages/Import'
+import { NeedsInputPage } from './pages/NeedsInput'
 import { FamilyPage } from './pages/Family'
 import { ProvidersPage } from './pages/Providers'
 import { GeneticsPage } from './pages/Genetics'
@@ -70,7 +73,7 @@ export default function App() {
   }
   if (!session) return <AuthPage />
   if (needMfa) return <MfaChallenge onDone={() => void checkMfa()} />
-  return <AppProvider session={session}><BrowserRouter><Shell /></BrowserRouter></AppProvider>
+  return <AppProvider session={session}><BrowserRouter><ReviewProvider><Shell /></ReviewProvider></BrowserRouter></AppProvider>
 }
 
 function initialsOf(name: string | undefined) {
@@ -81,6 +84,7 @@ function initialsOf(name: string | undefined) {
 
 function Shell() {
   const { loading, household, people, person, setPersonId } = useApp()
+  const { open: needsInput } = useReview()
   const { mode, setMode } = useTheme()
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -110,10 +114,11 @@ function Shell() {
   }
   if (!household || people.length === 0) return <Onboarding />
 
-  const nav = (to: string, label: string, icon: ReactNode) => (
+  const nav = (to: string, label: string, icon: ReactNode, count = 0) => (
     <NavLink to={to} end={to === '/'} className={({ isActive }) => `nav ${isActive ? 'active' : ''}`}>
       {icon}
       <span>{label}</span>
+      {count > 0 && <span className="nav-count num" aria-label={`${count} open`}>{count}</span>}
     </NavLink>
   )
 
@@ -174,6 +179,7 @@ function Shell() {
         {nav('/body', 'Body scans', <ScanLine />)}
         {nav('/supplements', 'Supplements', <Pill />)}
         {nav('/genetics', 'Genetics', <Dna />)}
+        {nav('/needs-input', 'Needs input', <CircleHelp />, needsInput.length)}
         {nav('/import', 'Import', <Upload />)}
 
         <div className="spacer" />
@@ -214,6 +220,7 @@ function Shell() {
           <Route path="/body" element={<BodyScansPage />} />
           <Route path="/supplements" element={<SupplementsPage />} />
           <Route path="/genetics" element={<GeneticsPage />} />
+          <Route path="/needs-input" element={<NeedsInputPage />} />
           <Route path="/import" element={<ImportPage />} />
           <Route path="/providers" element={<ProvidersPage />} />
           <Route path="/family" element={<FamilyPage />} />

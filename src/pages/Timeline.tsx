@@ -9,8 +9,10 @@ import { outOfRange } from '../components/SeriesChart'
 import { CardSkeleton } from '../components/Skeleton'
 import { LANES, TimelineChart, laneFor, type WearableLaneData } from '../components/TimelineChart'
 import { EventForm, InterventionForm } from '../components/Forms'
+import { NeedsInputBadge } from '../components/NeedsInputBadge'
 import { StartForm } from '../components/SupplementForms'
 import { changesOf, changeReason, changeSummary, changeText, doseText, kindColor, scheduleOf, schedulesOf, type Change, type Schedule } from '../lib/interventions'
+import { useReview } from '../lib/reviewContext'
 import {
   fetchWearableDaily,
   fetchWearableRecords,
@@ -39,6 +41,7 @@ type FeedItem = { date: string; key: string } & (
 
 export function TimelinePage() {
   const { person, practitioners, facilities, biomarkerById, conversions } = useApp()
+  const { recordIds, refresh } = useReview()
   const [events, setEvents] = useState<HealthEvent[]>([])
   const [interventions, setInterventions] = useState<Intervention[]>([])
   const [meas, setMeas] = useState<Measurement[]>([])
@@ -69,6 +72,8 @@ export function TimelinePage() {
     setLoaded(true)
   }, [person])
   useEffect(() => { void load() }, [load])
+
+  const onSaved = () => { void load(); void refresh() }
 
   const to = today()
   const earliest = useMemo(() => [...events.map((e) => e.occurred_on), ...interventions.map((i) => i.started_on)].sort()[0], [events, interventions])
@@ -202,7 +207,7 @@ export function TimelinePage() {
               </div>
             </div>
             <TimelineChart events={events} interventions={interventions} schedules={schedules} selected={selected} onSelect={setSelected} from={from} to={toPadded}
-              onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} wearable={wearableLane} />
+              onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} wearable={wearableLane} needsInput={recordIds} />
             {step && stepSchedule && (
               <div className="step">
                 <div className="row between">
@@ -246,9 +251,10 @@ export function TimelinePage() {
                     <span className="badge"><i className="dot" style={{ background: x.color }} />{x.label}</span>
                     <b>{changeSummary(x.changes)}</b>
                     <button type="button" className="link small" aria-expanded={openDays.has(x.key)} onClick={() => toggleDay(x.key)}>{openDays.has(x.key) ? 'Hide list' : 'Show list'}</button>
+                    <NeedsInputBadge ids={x.changes.map((c) => c.item.id)} />
                   </div>
                   {openDays.has(x.key) && x.changes.map((c) => (
-                    <div className="small" style={{ marginTop: 5 }} key={c.key}>{changeText(c)} <button type="button" className="link xs" onClick={() => setEditInt(c.item)}>Edit</button>
+                    <div className="small" style={{ marginTop: 5 }} key={c.key}>{changeText(c)} <button type="button" className="link xs" onClick={() => setEditInt(c.item)}>Edit</button> <NeedsInputBadge ids={[c.item.id]} />
                       {changeReason(c) && <span className="muted"> · {changeReason(c)}</span>}</div>
                   ))}
                 </div>
@@ -261,6 +267,7 @@ export function TimelinePage() {
                     <span className="badge"><i className="dot" style={{ background: laneFor(x.e.event_type).color }} />{EVENT_LABELS[x.e.event_type]}</span>
                     <b>{x.e.title}</b>
                     <button type="button" className="link xs" onClick={() => setEditEvent(x.e)}>Edit</button>
+                    <NeedsInputBadge ids={[x.e.id]} />
                   </div>
                   {(pName(x.e.practitioner_id) || fName(x.e.facility_id)) && <div className="muted xs" style={{ marginTop: 2 }}>{[pName(x.e.practitioner_id), fName(x.e.facility_id)].filter(Boolean).join(' · ')}</div>}
                   {x.e.summary && <div className="pre small" style={{ marginTop: 5 }}>{x.e.summary}</div>}
@@ -288,6 +295,7 @@ export function TimelinePage() {
                     <span className="badge"><i className="dot" style={{ background: kindColor(x.c.item) }} />{KIND_LABELS[x.c.item.kind]}</span>
                     <b>{changeText(x.c)}</b>
                     <button type="button" className="link xs" onClick={() => setEditInt(x.c.item)}>Edit</button>
+                    <NeedsInputBadge ids={[x.c.item.id]} />
                   </div>
                   {changeReason(x.c) && <div className="small muted" style={{ marginTop: 2 }}>{changeReason(x.c)}</div>}
                 </div>
@@ -296,9 +304,9 @@ export function TimelinePage() {
           </div>
         </>
       )}
-      {editEvent && <EventForm event={editEvent === 'new' ? null : editEvent} onClose={() => setEditEvent(null)} onSaved={load} />}
-      {addMed && <StartForm onClose={() => setAddMed(false)} onSaved={load} />}
-      {editInt && <InterventionForm item={editInt === 'new' ? null : editInt} onClose={() => setEditInt(null)} onSaved={load} />}
+      {editEvent && <EventForm event={editEvent === 'new' ? null : editEvent} onClose={() => setEditEvent(null)} onSaved={onSaved} />}
+      {addMed && <StartForm onClose={() => setAddMed(false)} onSaved={onSaved} />}
+      {editInt && <InterventionForm item={editInt === 'new' ? null : editInt} onClose={() => setEditInt(null)} onSaved={onSaved} />}
     </div>
   )
 }
