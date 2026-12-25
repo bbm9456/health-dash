@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { labKey } from '../lib/match'
 import { fmtDate, fmtNum } from '../lib/app'
 
 export interface SeriesPoint {
@@ -8,6 +9,7 @@ export interface SeriesPoint {
   refLow: number | null   // already in the chart's unit
   refHigh: number | null
   lab: string | null
+  printed?: string | null // the lab's own range, when a stricter one is shown
   original?: string       // "4.2 mmol/L" when converted
   noteCount: number
 }
@@ -47,6 +49,11 @@ export function timeTicks(x0: number, x1: number, most = 8) {
     out.push({ ms, label: new Date(ms).toLocaleDateString(undefined, { month: 'short', year: '2-digit', timeZone: 'UTC' }) })
   }
 }
+/** Positions in a dated list of results where the lab is not the one before. An unnamed lab counts as unknown, not as a change. */
+export const labChanges = (labs: (string | null)[]) => new Set(labs.flatMap((lab, i) => (i && lab && labs[i - 1] && labKey(lab) !== labKey(labs[i - 1]) ? [i] : [])))
+export const LabChangeKey = () => (
+  <svg width="22" height="6" aria-hidden="true" style={{ verticalAlign: 'middle' }}><line x1="2" x2="20" y1="3" y2="3" stroke="var(--s1)" strokeWidth="2.25" strokeLinecap="round" strokeDasharray="2 6" /></svg>
+)
 export function outOfRange(p: { value: number; refLow: number | null; refHigh: number | null }) {
   return (p.refLow != null && p.value < p.refLow) || (p.refHigh != null && p.value > p.refHigh)
 }
@@ -112,6 +119,7 @@ export function SeriesChart({
   if (!g) return <div ref={wrap} className="muted small">No numeric results yet.</div>
   const { pts, xs, X, Y, ticks, xt, bands, tsteps } = g
   const path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(p.value).toFixed(1)}`).join('')
+  const switches = labChanges(pts.map((p) => p.lab))
   const baseY = height - m.b
   const area = pts.length > 1
     ? `${path} L${X(xs[xs.length - 1]).toFixed(1)},${baseY} L${X(xs[0]).toFixed(1)},${baseY} Z`
@@ -188,7 +196,10 @@ export function SeriesChart({
 
         {hp && <line x1={X(xs[hover!])} x2={X(xs[hover!])} y1={m.t} y2={baseY} stroke="var(--axis)" strokeDasharray="3 3" />}
         {area && <path d={area} fill={`url(#${gradId})`} />}
-        <path d={path} fill="none" stroke="var(--s1)" strokeWidth="2.25" strokeLinejoin="round" strokeLinecap="round" />
+        {pts.slice(1).map((p, i) => (
+          <line key={p.id} x1={X(xs[i])} y1={Y(pts[i].value)} x2={X(xs[i + 1])} y2={Y(p.value)} stroke="var(--s1)" strokeWidth="2.25" strokeLinecap="round"
+            strokeDasharray={switches.has(i + 1) ? '2 6' : undefined} />
+        ))}
 
         {pts.map((p, i) => {
           const out = outOfRange(p)
@@ -234,10 +245,11 @@ export function SeriesChart({
           </div>
           {(hp.refLow != null || hp.refHigh != null) && (
             <div className="muted xs" style={{ marginTop: 2 }}>
-              Lab range: {hp.refLow != null && hp.refHigh != null ? `${fmtNum(hp.refLow)}–${fmtNum(hp.refHigh)}` : hp.refHigh != null ? `under ${fmtNum(hp.refHigh)}` : `over ${fmtNum(hp.refLow)}`}
+              {hp.printed ? 'Stricter lab range' : 'Lab range'}: {hp.refLow != null && hp.refHigh != null ? `${fmtNum(hp.refLow)}–${fmtNum(hp.refHigh)}` : hp.refHigh != null ? `under ${fmtNum(hp.refHigh)}` : `over ${fmtNum(hp.refLow)}`}
               {outOfRange(hp) ? <span style={{ color: 'var(--critical-ink)', fontWeight: 600 }}> · out of range</span> : ''}
             </div>
           )}
+          {hp.printed && <div className="muted xs">{hp.lab} printed {hp.printed}</div>}
           {hp.noteCount > 0 && <div className="muted xs" style={{ marginTop: 2 }}>{hp.noteCount} note{hp.noteCount > 1 ? 's' : ''}</div>}
         </div>
       )}
@@ -252,7 +264,8 @@ export function SeriesChart({
       <div className="legend">
         <span><i className="dot" style={{ background: 'var(--s1)' }} /> Result</span>
         <span><i className="dot" style={{ background: 'var(--critical)' }} /> Outside lab range (H/L)</span>
-        <span><i className="sw" style={{ background: 'var(--ref-band)', border: '1px solid var(--grid)' }} /> Lab reference range</span>
+        <span><i className="sw" style={{ background: 'var(--ref-band)', border: '1px solid var(--grid)' }} /> {pts.some((p) => p.printed) ? 'Stricter of the Quest and LabCorp ranges' : 'Lab reference range'}</span>
+        {switches.size > 0 && <span><LabChangeKey /> Lab changed</span>}
         {lastTarget && (
           <span>
             <i className="sw" style={{ background: 'var(--target-band)', borderTop: '1.5px dashed var(--good)' }} />

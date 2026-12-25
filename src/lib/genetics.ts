@@ -1,4 +1,4 @@
-import { needsAttention, type Row } from './series'
+import { familyOf, needsAttention, type Row } from './series'
 import type { Biomarker, Intervention, Variant } from './types'
 
 export type GeneticDomainKey = 'heart' | 'methylation' | 'metabolic' | 'pharma' | 'hereditary' | 'longevity' | 'other'
@@ -296,7 +296,8 @@ export function computeGeneticGaps(
   todayIso: string,
 ): GeneticGap[] {
   const gaps: GeneticGap[] = []
-  const rowBySlug = new Map(rows.map((r) => [r.b.slug, r]))
+  // A marker split by test method is represented by whichever version was tested last.
+  const rowBySlug = new Map([...rows].sort((a, b) => a.last.m.measured_on.localeCompare(b.last.m.measured_on)).map((r) => [familyOf(r.b), r]))
   const bmBySlug = new Map(biomarkers.map((b) => [b.slug, b]))
   const yearAgo = oneYearBefore(todayIso)
   const seen = new Set<string>()

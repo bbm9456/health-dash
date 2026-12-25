@@ -1,7 +1,7 @@
 // Turns a person's records into the answers AI tools read. Used by the health-mcp edge function and by the app's
 // "Download for AI" button, so both say the same thing, and statuses come from the same code as the Biomarkers page.
 // Keep this file free of React, Supabase and browser code: it also runs in the edge function.
-import { assess, currentTarget, pctChange, statusText, toSeries, type Assessment } from './series.ts'
+import { assess, currentTarget, familyOf, pctChange, statusText, toSeries, type Assessment } from './series.ts'
 import type {
   Biomarker, Conversion, DexaRegion, DexaRegionKey, EventType, HealthEvent, Intervention, Measurement, Note, Target, Variant,
 } from './types.ts'
@@ -62,11 +62,11 @@ export function interventions(d: HealthData, onDate?: string) {
 // ---------- biomarkers ----------
 export interface MarkerPoint {
   id: string; date: string; value: number | null; unit: string | null; as_printed: string | null
-  lab: string | null; lab_range: { low: number | null; high: number | null } | null; lab_range_text: string | null; flag: string | null; event_id: string | null
+  lab: string | null; printed_lab_range: { low: number | null; high: number | null } | null; lab_range: { low: number | null; high: number | null } | null; lab_range_text: string | null; flag: string | null; event_id: string | null
 }
 export interface Marker {
   biomarker_id: string; name: string; group: string; panel: string; loinc: string[]; unit: string | null
-  results: number; latest: MarkerPoint; status: string; assessment: Assessment | null
+  method: string | null; results: number; latest: MarkerPoint; status: string; assessment: Assessment | null
   your_range: { low: number | null; high: number | null } | null
   previous: { date: string; value: number; change_pct: number | null; lab_changed: boolean } | null
   points: MarkerPoint[]
@@ -84,14 +84,14 @@ export function markers(d: HealthData): Marker[] {
       return {
         id: m.id, date: m.measured_on, value: round(p?.value ?? null), unit: p ? b.canonical_unit ?? m.unit : null,
         as_printed: !p || p.converted || m.value_text ? printed : null, lab: m.lab_provider,
-        lab_range: p ? range(p.refLow, p.refHigh) : null, lab_range_text: p && (p.refLow != null || p.refHigh != null) ? null : m.ref_text,
+        printed_lab_range: p?.printed ? range(p.printed.low, p.printed.high) : null, lab_range: p ? range(p.refLow, p.refHigh) : null, lab_range_text: p && (p.refLow != null || p.refHigh != null) ? null : m.ref_text,
         flag: m.flag, event_id: m.event_id,
       }
     })
     const last = series.at(-1), prev = series.at(-2), target = currentTarget(d.targets, b.id)
     const assessment = last ? assess(last, target) : null
     return {
-      biomarker_id: b.id, name: b.name, group: markerGroup(b), panel: b.category, loinc: b.loinc_codes ?? [], unit: b.canonical_unit,
+      biomarker_id: b.id, name: b.name, group: markerGroup(b), panel: b.category, loinc: b.loinc_codes ?? [], unit: b.canonical_unit, method: b.method,
       results: all.length, latest: last ? points.find((p) => p.id === last.m.id)! : points.at(-1)!, points, assessment,
       status: assessment ? statusText(assessment) : 'Not a number', your_range: target && range(target.target_low, target.target_high),
       previous: last && prev ? {
@@ -107,7 +107,10 @@ export function findMarkers(d: HealthData, all: Marker[], q: string): Marker[] {
   const t = q.trim().toLowerCase(), info = new Map(d.biomarkers.map((b) => [b.id, b]))
   const names = (m: Marker) => [m.biomarker_id, m.name, info.get(m.biomarker_id)?.short_name ?? '', info.get(m.biomarker_id)?.slug ?? '', ...m.loinc].map((x) => x.toLowerCase())
   const exact = all.filter((m) => names(m).includes(t))
-  return exact.length ? exact : all.filter((m) => names(m).some((n) => n.includes(t)))
+  // Asking for "insulin" should also bring back insulin measured by another method.
+  const families = new Set(d.biomarkers.filter((b) => exact.some((m) => m.biomarker_id === b.id) && b.id !== t).map(familyOf))
+  if (exact.length) return all.filter((m) => exact.includes(m) || families.has(familyOf(info.get(m.biomarker_id)!)))
+  return all.filter((m) => names(m).some((n) => n.includes(t)))
 }
 export function markerHistory(d: HealthData, found: Marker[]) {
   const dates = [...new Set(found.flatMap((m) => m.points.map((p) => p.date)))].sort()
@@ -186,7 +189,9 @@ export function search(d: HealthData, q: string) {
 export const HOW_TO_READ = [
   'This is a personal record, not a diagnosis. Quote the date and lab when you use a value.',
   'Status words such as "Slightly above" say how far a value is from a range. They do not measure medical risk.',
-  'Whether a lab draw was fasting, the time of day and the test method are not recorded.',
+  'Whether a lab draw was fasting and the time of day are not recorded.',
+  'A marker whose name or method names a test method is kept apart from its other versions. Do not compare values or trends between them.',
+  'When both Quest and LabCorp have tested a marker, lab_range uses the strictest limits among the range printed with the result and each lab\'s latest range. printed_lab_range is what that result\'s own lab printed, if different.',
   'Specialty panels and home meter readings use their own scales. Do not compare them with standard labs.',
 ]
 export function summarize(d: HealthData, today: string) {

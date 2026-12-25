@@ -1,4 +1,4 @@
-import { needsAttention, type Row } from './series'
+import { familyOf, needsAttention, type Row } from './series'
 import type { Biomarker } from './types'
 
 export interface Area {
@@ -22,7 +22,7 @@ export const AREAS: Area[] = [
   area('fitness', 'Fitness', ['vo2max', 'resting_hr'], ['vo2max'], []),
 ]
 
-export const inArea = (a: Area, b: Biomarker) => a.lead.includes(b.slug) || a.categories.includes(b.category)
+export const inArea = (a: Area, b: Biomarker) => a.lead.includes(familyOf(b)) || a.categories.includes(b.category)
 
 const yearsBefore = (iso: string, n: number) => `${Number(iso.slice(0, 4)) - n}${iso.slice(4, 10)}`
 export const isOverdue = (r: Row, today: string) => r.last.m.measured_on < yearsBefore(today, 1)
@@ -39,7 +39,9 @@ export interface AreaSummary {
  * compete, so one odd result from long ago can't speak for the area today; those are listed separately as older.
  */
 export function summarize(a: Area, rows: Row[], today: string): AreaSummary {
-  const mine = a.lead.flatMap((slug) => rows.filter((r) => r.b.slug === slug))
+  // A marker split by test method is represented by whichever version was tested last.
+  const mine = a.lead.flatMap((slug) => rows.filter((r) => familyOf(r.b) === slug)
+    .sort((x, y) => y.last.m.measured_on.localeCompare(x.last.m.measured_on)).slice(0, 1))
   if (!mine.length) return { lead: null, others: [], older: [], overdue: [] }
   const latest = mine.map((r) => r.last.m.measured_on).sort().at(-1)!
   const isRecent = (r: Row) => r.last.m.measured_on >= yearsBefore(latest, 2)
@@ -53,6 +55,6 @@ export function summarize(a: Area, rows: Row[], today: string): AreaSummary {
     lead,
     others: recentOff.filter((r) => r !== lead),
     older: off.filter((r) => !isRecent(r)),
-    overdue: mine.filter((r) => a.yearly.includes(r.b.slug) && isOverdue(r, today)),
+    overdue: mine.filter((r) => a.yearly.includes(familyOf(r.b)) && isOverdue(r, today)),
   }
 }

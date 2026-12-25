@@ -1,4 +1,4 @@
-import { normUnit, toCanonical } from './match.ts'
+import { labKey, normUnit, toCanonical } from './match.ts'
 import type { Biomarker, Conversion, Measurement, Target } from './types.ts'
 
 export interface Pt {
@@ -6,7 +6,36 @@ export interface Pt {
   value: number
   refLow: number | null
   refHigh: number | null
+  /** The range this result's own lab printed, when a stricter one is used instead. */
+  printed: { low: number | null; high: number | null } | null
   converted: boolean
+}
+
+/** A marker and its other-method versions share a family, named after the general marker's slug. */
+export const familyOf = (b: Biomarker) => b.method_of ?? b.slug
+
+const SHARED_LABS = ['quest', 'labcorp']
+const tightest = (own: Pt, ranges: Pick<Pt, 'refLow' | 'refHigh'>[]) => {
+  // A low limit of 0 says the same as no low limit, so it isn't a difference between labs.
+  const lows = [own, ...ranges].flatMap((r) => r.refLow || []), highs = [own, ...ranges].flatMap((r) => r.refHigh ?? [])
+  return { low: lows.length ? Math.max(...lows) : own.refLow, high: highs.length ? Math.min(...highs) : null }
+}
+/**
+ * Quest and LabCorp often print different ranges for the same test. Their results are judged by the strictest limits among
+ * the range printed with the result and each lab's most recent range, so a result its own lab flagged always stays flagged.
+ * Other labs keep their own range.
+ */
+function applyStricterRange(pts: Pt[]) {
+  const latest = SHARED_LABS.map((lab) => pts.filter((p) => labKey(p.m.lab_provider) === lab && (p.refLow != null || p.refHigh != null)).at(-1))
+  if (latest.some((p) => !p)) return
+  const shared = latest.map((p) => ({ refLow: p!.refLow, refHigh: p!.refHigh }))
+  for (const p of pts) {
+    if (!SHARED_LABS.includes(labKey(p.m.lab_provider))) continue
+    const { low, high } = tightest(p, shared)
+    if ((p.refLow === low && p.refHigh === high) || (low != null && high != null && low >= high)) continue
+    p.printed = { low: p.refLow, high: p.refHigh }
+    p.refLow = low; p.refHigh = high
+  }
 }
 
 /** Put one biomarker's results on a single scale (the canonical unit), converting each lab's range with it. */
@@ -17,9 +46,11 @@ export function toSeries(ms: Measurement[], b: Biomarker | undefined, conversion
     if (value == null) continue
     const converted = !!b?.canonical_unit && !!m.unit && normUnit(m.unit) !== normUnit(b.canonical_unit)
     const conv = (v: number | null) => (v == null ? null : converted ? toCanonical(v, m.unit, b, conversions) : v)
-    out.push({ m, value, refLow: conv(m.ref_low), refHigh: conv(m.ref_high), converted })
+    out.push({ m, value, refLow: conv(m.ref_low), refHigh: conv(m.ref_high), printed: null, converted })
   }
-  return out.sort((a, c) => a.m.measured_on.localeCompare(c.m.measured_on))
+  out.sort((a, c) => a.m.measured_on.localeCompare(c.m.measured_on))
+  applyStricterRange(out)
+  return out
 }
 
 export const currentTarget = (targets: Target[], biomarkerId: string, on?: string) =>
@@ -77,6 +108,9 @@ export const pctChange = (value: number, prev: number | undefined) => (prev == n
 
 export const rangeText = (low: number | null, high: number | null, fmt: (n: number) => string) =>
   low != null && high != null ? `${fmt(low)}–${fmt(high)}` : high != null ? `under ${fmt(high)}` : low != null ? `over ${fmt(low)}` : ''
+
+/** What to call the range a result was judged by. */
+export const rangeName = (p: Pt) => (p.printed ? 'Stricter lab range' : 'Lab range')
 
 export interface Row { b: Biomarker; series: Pt[]; last: Pt; delta: number | null; pct: number | null; target: Target | null; status: Assessment }
 /** One row per biomarker that has a numeric result: its whole series, latest value, change and status. */

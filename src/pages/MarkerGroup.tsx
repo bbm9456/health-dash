@@ -6,6 +6,7 @@ import { fmtDate, fmtNum, useApp } from '../lib/app'
 import type { Intervention, Measurement, Target } from '../lib/types'
 import { changesOf, changeText } from '../lib/interventions'
 import { groupsWithResults, panelsOf, useMarkerGroups, type Panel } from '../lib/markerGroups'
+import { familyOf } from '../lib/series'
 import { outOfRange } from '../components/SeriesChart'
 import { GroupChart } from '../components/GroupChart'
 import { GroupForm } from '../components/GroupForm'
@@ -51,8 +52,8 @@ export function MarkerGroupPage() {
 
   const charted = panels.filter((p) => p.series.length)
   const tested = panels.filter((p) => p.results.length)
-  const missing = panels.filter((p) => !p.results.length)
-  const split = [...new Set(panels.filter((p) => p.lab).map((p) => p.b.name))]
+  const missing = panels.filter((p) => !p.results.length && !tested.some((q) => familyOf(q.b) === familyOf(p.b)))
+  const split = panels.filter((p) => p.b.method_of && p.results.length)
 
   return (
     <div>
@@ -83,9 +84,9 @@ export function MarkerGroupPage() {
           </label>
         </div>
         {charted.length ? <GroupChart panels={charted} targets={targets} markers={changes} /> : <div className="muted small">No numeric results yet.</div>}
-        {split.map((name) => (
-          <p key={name} className="muted xs" style={{ marginTop: 10 }}>{name} has a separate chart for each lab, because the labs' reference ranges show their tests give very different numbers.</p>
-        ))}
+        {split.length > 0 && (
+          <p className="muted xs" style={{ marginTop: 10 }}>Some markers have a chart for each test method, because the methods give different numbers.</p>
+        )}
         {missing.length > 0 && <p className="muted xs" style={{ marginTop: 10 }}>No results yet: {missing.map((p) => p.b.name).join(', ')}.</p>}
       </div>
 
@@ -132,7 +133,7 @@ function DrawTable({ panels }: { panels: Panel[] }) {
               <tr key={p.key}>
                 <td>
                   <Link to={`/biomarkers/${p.b.id}`} style={{ color: 'var(--ink)' }}><b>{p.b.name}</b></Link>
-                  <div className="muted xs">{[p.lab, p.b.canonical_unit].filter(Boolean).join(' · ')}</div>
+                  <div className="muted xs">{p.b.canonical_unit}</div>
                 </td>
                 {dates.map((d) => {
                   const on = p.results.filter((m) => m.measured_on === d)
@@ -143,7 +144,7 @@ function DrawTable({ panels }: { panels: Panel[] }) {
           </tbody>
         </table>
       </div>
-      <p className="muted xs" style={{ marginTop: 10 }}>H and L mark results above or below that lab's own range. A dash means no result that day.</p>
+      <p className="muted xs" style={{ marginTop: 10 }}>H and L mark results above or below the lab range. Where Quest and LabCorp differ, that is the stricter of the two. A dash means no result that day.</p>
     </div>
   )
 }

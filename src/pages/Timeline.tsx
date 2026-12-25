@@ -4,6 +4,8 @@ import { Pill, Plus, Repeat } from 'lucide-react'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import { EVENT_LABELS, KIND_LABELS, type HealthEvent, type Intervention, type Measurement } from '../lib/types'
+import { toSeries } from '../lib/series'
+import { outOfRange } from '../components/SeriesChart'
 import { CardSkeleton } from '../components/Skeleton'
 import { LANES, TimelineChart, laneFor, type WearableLaneData } from '../components/TimelineChart'
 import { EventForm, InterventionForm } from '../components/Forms'
@@ -36,7 +38,7 @@ type FeedItem = { date: string; key: string } & (
   | { kind: 'schedule'; changes: Change[]; label: string; color: string })
 
 export function TimelinePage() {
-  const { person, practitioners, facilities, biomarkerById } = useApp()
+  const { person, practitioners, facilities, biomarkerById, conversions } = useApp()
   const [events, setEvents] = useState<HealthEvent[]>([])
   const [interventions, setInterventions] = useState<Intervention[]>([])
   const [meas, setMeas] = useState<Measurement[]>([])
@@ -76,6 +78,12 @@ export function TimelinePage() {
 
   const pName = (id: string | null) => practitioners.find((p) => p.id === id)?.name
   const fName = (id: string | null) => facilities.find((f) => f.id === id)?.name
+  /** Results outside the range they are judged by, the same one the biomarker pages use. */
+  const outside = useMemo(() => {
+    const by = new Map<string, Measurement[]>()
+    for (const x of meas) if (x.biomarker_id) by.set(x.biomarker_id, [...(by.get(x.biomarker_id) ?? []), x])
+    return new Set([...by].flatMap(([id, ms]) => toSeries(ms, biomarkerById.get(id), conversions).filter(outOfRange).map((p) => p.m.id)))
+  }, [meas, biomarkerById, conversions])
   const measByEvent = useMemo(() => {
     const m = new Map<string, Measurement[]>()
     for (const x of meas) { if (!x.event_id) continue; m.set(x.event_id, [...(m.get(x.event_id) ?? []), x]) }
@@ -262,7 +270,7 @@ export function TimelinePage() {
                     <div className="small" style={{ marginTop: 6 }}>
                       <span className="muted">{measByEvent.get(x.e.id)!.length} results</span>
                       {(() => {
-                        const flagged = measByEvent.get(x.e.id)!.filter((m) => m.value != null && ((m.ref_low != null && m.value < m.ref_low) || (m.ref_high != null && m.value > m.ref_high)))
+                        const flagged = measByEvent.get(x.e.id)!.filter((m) => outside.has(m.id))
                         return flagged.length ? <> · <span style={{ color: 'var(--warning-ink)', fontWeight: 500 }}>{flagged.length} outside lab range: </span>{flagged.slice(0, 6).map((m, k) => (
                           <span key={m.id}>{k ? ', ' : ''}{m.biomarker_id ? <Link to={`/biomarkers/${m.biomarker_id}`}>{biomarkerById.get(m.biomarker_id)?.short_name ?? m.raw_name}</Link> : m.raw_name} <span className="num">{fmtNum(m.value)}</span></span>
                         ))}{flagged.length > 6 ? '…' : ''}</> : measByEvent.get(x.e.id)!.some((m) => m.ref_low != null || m.ref_high != null) ? <> · <span style={{ color: 'var(--good-ink)' }}>all within lab ranges</span></> : null

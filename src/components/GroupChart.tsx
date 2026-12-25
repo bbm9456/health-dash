@@ -2,9 +2,9 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { fmtDate, fmtNum } from '../lib/app'
 import type { Panel } from '../lib/markerGroups'
-import { rangeText } from '../lib/series'
+import { rangeName, rangeText } from '../lib/series'
 import type { Target } from '../lib/types'
-import { niceTicks, outOfRange, t, timeTicks, type ChartMarker } from './SeriesChart'
+import { labChanges, LabChangeKey, niceTicks, outOfRange, t, timeTicks, type ChartMarker } from './SeriesChart'
 
 const H = 104, TOP = 14, BOTTOM = 14, LEFT = 44, RIGHT = 16
 const DAY = 86400000
@@ -117,7 +117,8 @@ export function GroupChart({ panels, targets, markers }: { panels: Panel[]; targ
       <div className="legend">
         <span><i className="dot" style={{ background: 'var(--s1)' }} /> Result</span>
         <span><i className="dot" style={{ background: 'var(--critical)' }} /> Outside lab range (H/L)</span>
-        <span><i className="sw" style={{ background: 'var(--ref-band)', border: '1px solid var(--grid)' }} /> Lab reference range</span>
+        <span><i className="sw" style={{ background: 'var(--ref-band)', border: '1px solid var(--grid)' }} /> {panels.some((p) => p.series.some((k) => k.printed)) ? 'Lab range (the stricter one where Quest and LabCorp differ)' : 'Lab reference range'}</span>
+        {panels.some((p) => labChanges(p.series.map((k) => k.m.lab_provider)).size > 0) && <span><LabChangeKey /> Lab changed</span>}
         {targets.some((k) => panels.some((p) => p.b.id === k.biomarker_id)) && (
           <span><i className="sw" style={{ background: 'var(--target-band)', borderTop: '1.5px dashed var(--good)' }} /> Your range</span>
         )}
@@ -146,6 +147,7 @@ function PanelRow({ p, w, X, x0, x1, date, lines, targets, onMove }: {
   const Y = (v: number) => TOP + (1 - (Math.min(y1, Math.max(y0, v)) - y0) / (y1 - y0 || 1)) * (H - TOP - BOTTOM)
 
   const xs = pts.map((k) => t(k.m.measured_on))
+  const switches = labChanges(pts.map((k) => k.m.lab_provider))
   const band = (from: number, to: number, low: number | null, high: number | null) => {
     const left = Math.max(from, x0), right = Math.min(to, x1)
     if (right <= left || (low == null && high == null)) return null
@@ -156,23 +158,23 @@ function PanelRow({ p, w, X, x0, x1, date, lines, targets, onMove }: {
   return (
     <div className="group-row panel">
       <div className="group-label">
-        <Link to={`/biomarkers/${p.b.id}`} title={p.b.name}>{p.b.name}</Link>
+        <Link to={`/biomarkers/${p.b.id}`} title={p.b.name}>{(p.b.method && p.b.short_name) || p.b.name}</Link>
         <div className="num">
           {shown ? (
             <>
               <b style={{ fontSize: 17, color: outOfRange(shown) ? 'var(--critical-ink)' : undefined }}>{fmtNum(shown.value)}</b>{' '}
               <span className="muted xs">{p.b.canonical_unit}</span>
             </>
-          ) : <span className="muted small">{p.lab ? `No ${p.lab} result` : 'No result'}</span>}
+          ) : <span className="muted small">No result</span>}
         </div>
         {shown && (
           <div className="muted xs group-sub">
             <span>{[date ? null : fmtDate(shown.m.measured_on), shown.m.lab_provider].filter(Boolean).join(' · ')}</span>
-            {(shown.refLow != null || shown.refHigh != null) && <span>Lab range {rangeText(shown.refLow, shown.refHigh, fmtNum)}</span>}
+            {(shown.refLow != null || shown.refHigh != null) && <span>{rangeName(shown)} {rangeText(shown.refLow, shown.refHigh, fmtNum)}</span>}
           </div>
         )}
       </div>
-      <svg width={w} height={H} style={{ display: 'block' }} role="img" aria-label={`${p.b.name}${p.lab ? `, ${p.lab}` : ''} over time`} onMouseMove={onMove} onClick={onMove}>
+      <svg width={w} height={H} style={{ display: 'block' }} role="img" aria-label={`${p.b.name} over time`} onMouseMove={onMove} onClick={onMove}>
         <rect width={w} height={H} fill="transparent" />
         {ticks.map((v) => (
           <g key={v}>
@@ -195,7 +197,10 @@ function PanelRow({ p, w, X, x0, x1, date, lines, targets, onMove }: {
           )
         })}
         {lines}
-        <path d={pts.map((k, i) => `${i ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(k.value).toFixed(1)}`).join('')} fill="none" stroke="var(--s1)" strokeWidth="2" strokeLinejoin="round" />
+        {pts.slice(1).map((k, i) => (
+          <line key={k.m.id} x1={X(xs[i])} y1={Y(pts[i].value)} x2={X(xs[i + 1])} y2={Y(k.value)} stroke="var(--s1)" strokeWidth="2" strokeLinecap="round"
+            strokeDasharray={switches.has(i + 1) ? '2 6' : undefined} />
+        ))}
         {pts.map((k, i) => {
           const out = outOfRange(k), high = k.refHigh != null && k.value > k.refHigh
           const fill = out ? 'var(--critical)' : 'var(--s1)'

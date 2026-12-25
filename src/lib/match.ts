@@ -6,6 +6,12 @@ export const normUnit = (s: string | null | undefined) =>
     .replace(/^iu\//, 'u/').replace(/²/g, '2').replace(/thous(and)?\/(ul|mcl)/, 'x10^3/ul')
     .replace(/mill(ion)?\/(ul|mcl)/, 'x10^6/ul').replace(/x10e3/g, 'x10^3').replace(/x10e6/g, 'x10^6')
 
+/** One spelling per lab: "Quest Diagnostics" and "Quest" are the same lab, and so are "Labcorp" and "LabCorp". */
+export const labKey = (s: string | null | undefined) => {
+  const k = normName(s ?? '')
+  return k.includes('quest') ? 'quest' : /lab(oratory)?corp/.test(k) ? 'labcorp' : k
+}
+
 export interface Matcher {
   match: (rawName: string, lab?: string | null, loinc?: string | null) => Biomarker | null
 }
@@ -24,19 +30,20 @@ export function buildMatcher(biomarkers: Biomarker[], aliases: Alias[]): Matcher
     const b = byId.get(a.biomarker_id)
     if (!b) continue
     const key = normName(a.alias)
-    if (a.lab_provider) specific.set(`${normName(a.lab_provider)}|${key}`, b)
-    if (a.household_id) specific.set(`|${key}`, b)
+    if (a.lab_provider) specific.set(`${labKey(a.lab_provider)}|${key}`, b)
+    else if (a.household_id) specific.set(`|${key}`, b)
     else if (!a.lab_provider) generic.set(key, b)
   }
   return {
     match(rawName, lab, loinc) {
-      if (loinc && byLoinc.has(loinc)) return byLoinc.get(loinc)!
       const key = normName(rawName)
-      if (lab) {
-        const hit = specific.get(`${normName(lab)}|${key}`)
-        if (hit) return hit
-      }
-      return specific.get(`|${key}`) ?? generic.get(key) ?? null
+      const byLab = lab && specific.get(`${labKey(lab)}|${key}`)
+      if (byLab) return byLab
+      const byName = specific.get(`|${key}`) ?? generic.get(key) ?? null
+      const byCode = loinc ? byLoinc.get(loinc) : undefined
+      // One LOINC code can cover methods kept as separate markers, so a name that says which method wins within the family.
+      if (byCode && byName && (byName.method_of ?? byName.slug) === (byCode.method_of ?? byCode.slug)) return byName
+      return byCode ?? byName
     },
   }
 }

@@ -1,3 +1,4 @@
+import { familyOf } from './series.ts'
 import { CATEGORY_LABELS, type Alias, type Biomarker } from './types.ts'
 
 /** Everyday words people type, beyond the names labs print (those are in biomarker_aliases). */
@@ -41,7 +42,7 @@ export function buildSearchIndex(biomarkers: Biomarker[], aliases: Alias[]): Sea
   for (const a of aliases) byMarker.set(a.biomarker_id, [...(byMarker.get(a.biomarker_id) ?? []), a.alias])
   return biomarkers.map((b) => {
     const names = [...new Set([b.name, b.short_name ?? '', ...(byMarker.get(b.id) ?? [])].map(norm).filter(Boolean))]
-    const synonyms = SYNONYMS[b.slug] ?? []
+    const synonyms = SYNONYMS[familyOf(b)] ?? []
     return { b, names, synonyms, words: [...new Set([...names, ...synonyms].flatMap((n) => n.split(' ')))], catWords: norm(categoryLabel(categoryOf(b))).split(' ') }
   })
 }
