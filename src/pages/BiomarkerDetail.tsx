@@ -198,7 +198,7 @@ export function BiomarkerDetailPage() {
               {selPt ? `About the ${fmtDate(selPt.m.measured_on)} result` : 'Select a result to note it'}
             </button>
           </div>
-          <textarea value={noteBody} onChange={(e) => setNoteBody(e.target.value)} placeholder="Dr. Patel wants this under 80. Fasting not confirmed for this draw…" />
+          <textarea value={noteBody} onChange={(e) => setNoteBody(e.target.value)} placeholder="Dr. Purohit wants this under 80. Fasting not confirmed for this draw…" />
           <div className="row" style={{ marginTop: 10, justifyContent: 'flex-end' }}>
             <button type="button" className="primary" onClick={addNote} disabled={!noteBody.trim()}>Add note</button>
           </div>
