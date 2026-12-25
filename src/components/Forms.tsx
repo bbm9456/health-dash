@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { today, useApp } from '../lib/app'
-import { EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention, type InterventionKind } from '../lib/types'
+import { CATALOG_KINDS, EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention, type InterventionKind } from '../lib/types'
 import { correctPeriod, isMed } from '../lib/interventions'
 import { Modal } from './Modal'
 
@@ -165,7 +165,7 @@ export function InterventionForm({ item, defaultKind = 'exercise', onClose, onSa
       {!med && <div className="grid2">
         <div className="field"><label>Kind</label>
           <select value={kind} onChange={(e) => setKind(e.target.value as InterventionKind)}>
-            {Object.entries(KIND_LABELS).filter(([k]) => k !== 'supplement' && k !== 'medication').map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            {Object.entries(KIND_LABELS).filter(([k]) => !(CATALOG_KINDS as string[]).includes(k)).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select></div>
         <div className="field"><label>Name</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Zone 2 cardio, strength 3x/week…" /></div>
       </div>}

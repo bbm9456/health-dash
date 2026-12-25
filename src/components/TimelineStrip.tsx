@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { fmtDate, today } from '../lib/app'
-import { changeSummary, type ScheduleStep } from '../lib/interventions'
+import { changeSummary, type Schedule } from '../lib/interventions'
 import { EVENT_LABELS, type EventType, type HealthEvent } from '../lib/types'
 import { laneFor } from './TimelineChart'
 
@@ -12,8 +12,8 @@ const ROWS: { label: string; types: EventType[] }[] = [
 const L = 104, R = 14, H = 28, TOP = 22
 const ms = (iso: string) => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`)
 
-/** A read-only, small version of the timeline: a dot per event, and the supplement schedule as dots joined by a line. */
-export function TimelineStrip({ events, steps, from }: { events: HealthEvent[]; steps: ScheduleStep[]; from: string }) {
+/** A read-only, small version of the timeline: a dot per event, and each supplement or peptide schedule as dots joined by a line. */
+export function TimelineStrip({ events, schedules, from }: { events: HealthEvent[]; schedules: Schedule[]; from: string }) {
   const wrap = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(900)
   const [tip, setTip] = useState<{ x: number; y: number; title: string; sub: string } | null>(null)
@@ -27,8 +27,7 @@ export function TimelineStrip({ events, steps, from }: { events: HealthEvent[]; 
   const x0 = ms(from), x1 = ms(today())
   const X = (iso: string) => L + ((Math.min(x1, Math.max(x0, ms(iso))) - x0) / (x1 - x0)) * (w - L - R)
   const inView = (iso: string) => ms(iso) >= x0 && ms(iso) <= x1
-  const medsY = TOP + ROWS.length * H + H / 2
-  const bottom = TOP + (ROWS.length + 1) * H
+  const bottom = TOP + (ROWS.length + schedules.length) * H
 
   const ticks: { x: number; label: string }[] = []
   const every = w < 560 ? 6 : 3
@@ -44,8 +43,6 @@ export function TimelineStrip({ events, steps, from }: { events: HealthEvent[]; 
       <circle cx={x} cy={y} r="5.5" fill={color} stroke="var(--surface)" strokeWidth="2" />
     </g>
   )
-  const taking = steps.filter((s) => s.active.length && ms(s.until ?? today()) > x0)
-  const changes = steps.filter((s) => inView(s.date))
 
   return (
     <div className="chartwrap" ref={wrap}>
@@ -56,7 +53,7 @@ export function TimelineStrip({ events, steps, from }: { events: HealthEvent[]; 
             <text x={t.x} y={12} textAnchor={t.x > w - 30 ? 'end' : 'middle'} fontSize="11" fill="var(--ink-2)">{t.label}</text>
           </g>
         ))}
-        {[...ROWS.map((r) => r.label), 'Supplements'].map((label, k) => (
+        {[...ROWS.map((r) => r.label), ...schedules.map((s) => s.key === 'meds' ? 'Supplements' : s.label)].map((label, k) => (
           <g key={label}>
             <text x={0} y={TOP + k * H + H / 2 + 4} fontSize="12" fill="var(--ink)">{label}</text>
             <line x1={L} x2={w - R} y1={TOP + k * H + H / 2} y2={TOP + k * H + H / 2} stroke="var(--grid)" />
@@ -64,11 +61,20 @@ export function TimelineStrip({ events, steps, from }: { events: HealthEvent[]; 
         ))}
         {ROWS.flatMap((row, k) => events.filter((e) => row.types.includes(e.event_type) && inView(e.occurred_on)).map((e) =>
           dot(e.id, X(e.occurred_on), TOP + k * H + H / 2, laneFor(e.event_type).color, e.title, `${EVENT_LABELS[e.event_type]} · ${fmtDate(e.occurred_on)}`)))}
-        {taking.map((s) => <line key={s.date} x1={X(s.date)} x2={X(s.until ?? today())} y1={medsY} y2={medsY} stroke="var(--s6)" strokeWidth="3" />)}
-        {changes.map((s) => dot(s.date, X(s.date), medsY, 'var(--s6)', changeSummary(s.changes), `Supplements & meds · ${fmtDate(s.date)}`))}
-        {!taking.length && !changes.length && (
-          <text x={L + 6} y={medsY + 4} fontSize="11" fill="var(--ink-2)" stroke="var(--surface)" strokeWidth="6" paintOrder="stroke">No changes recorded</text>
-        )}
+        {schedules.map(({ key, label, color, steps }, k) => {
+          const y = TOP + (ROWS.length + k) * H + H / 2
+          const taking = steps.filter((s) => s.active.length && ms(s.until ?? today()) > x0)
+          const changes = steps.filter((s) => inView(s.date))
+          return (
+            <g key={key}>
+              {taking.map((s) => <line key={s.date} x1={X(s.date)} x2={X(s.until ?? today())} y1={y} y2={y} stroke={color} strokeWidth="3" />)}
+              {changes.map((s) => dot(s.date, X(s.date), y, color, changeSummary(s.changes), `${label} · ${fmtDate(s.date)}`))}
+              {!taking.length && !changes.length && (
+                <text x={L + 6} y={y + 4} fontSize="11" fill="var(--ink-2)" stroke="var(--surface)" strokeWidth="6" paintOrder="stroke">No changes recorded</text>
+              )}
+            </g>
+          )
+        })}
       </svg>
       {tip && <div className="tooltip" style={{ left: Math.max(0, Math.min(tip.x + 10, w - 230)), top: tip.y + 12, width: 220 }}><b>{tip.title}</b><div className="muted">{tip.sub}</div></div>}
     </div>

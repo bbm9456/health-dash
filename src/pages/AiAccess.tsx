@@ -8,7 +8,7 @@ import { Modal } from '../components/Modal'
 const ALL_AREAS = Object.keys(AREAS) as Area[]
 const KINDS: Record<SensitiveKind, string> = {
   genetic_variant: 'DNA finding', biomarker: 'Biomarker (all results)', event: 'Event', note: 'Note',
-  supplement: 'Supplement or medication', routine: 'Routine',
+  supplement: 'Supplement, medication or peptide', routine: 'Routine',
 }
 const KIND_KEYS = Object.keys(KINDS) as SensitiveKind[]
 const fmtTime = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import { checkOverlap, doseText } from '../lib/interventions'
-import { KIND_LABELS, type CatalogItem, type Intervention } from '../lib/types'
+import { CATALOG_KINDS, KIND_LABELS, type CatalogItem, type Intervention } from '../lib/types'
 import { Modal } from './Modal'
 
 const FREQUENCIES = ['daily', 'twice daily', 'every other day', '5 days a week', '3 days a week', 'twice a week', 'once a week', 'as needed']
@@ -135,7 +135,7 @@ export function StartForm({ item, onClose, onSaved }: { item?: CatalogItem; onCl
             <div className="grid2">
               <div className="field"><label>Brand (optional)</label><input aria-label="Brand" value={brand} onChange={(e) => setBrand(e.target.value)} /></div>
               <div className="field"><label>Type</label><select aria-label="Type" value={kind} onChange={(e) => setKind(e.target.value as CatalogItem['kind'])}>
-                <option value="supplement">{KIND_LABELS.supplement}</option><option value="medication">{KIND_LABELS.medication}</option></select></div>
+                {CATALOG_KINDS.map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}</select></div>
             </div>
           )}
           <div className="grid2">
@@ -246,7 +246,7 @@ export function CatalogForm({ item, used, onClose, onSaved }: { item?: CatalogIt
         <div className="field"><label>Usual dose</label><input aria-label="Usual dose" value={dose} onChange={(e) => setDose(e.target.value)} /></div>
         <div className="field"><label>How often</label><FrequencyInput value={frequency} onChange={setFrequency} /></div>
         <div className="field"><label>Type</label><select aria-label="Type" value={kind} onChange={(e) => setKind(e.target.value as CatalogItem['kind'])}>
-          <option value="supplement">{KIND_LABELS.supplement}</option><option value="medication">{KIND_LABELS.medication}</option></select></div>
+          {CATALOG_KINDS.map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}</select></div>
       </div>
       <div className="field"><label>Notes</label><textarea aria-label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
       {item && used && <p className="muted small">A new name shows throughout its history. Changing the usual dose here does not change what you are recorded as taking.</p>}
