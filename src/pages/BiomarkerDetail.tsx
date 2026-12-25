@@ -9,6 +9,7 @@ import { changesOf, changeText } from '../lib/interventions'
 import { SeriesChart } from '../components/SeriesChart'
 import { SeverityBars, StatusBadge } from '../components/StatusBadge'
 import { TargetForm } from '../components/TargetForm'
+import { useMarkerGroups } from '../lib/markerGroups'
 import { Modal } from '../components/Modal'
 import { assess, currentTarget, deviation, deviationText, pctChange, rangeText, toSeries } from '../lib/series'
 
@@ -28,6 +29,7 @@ export function BiomarkerDetailPage() {
   const [noteFor, setNoteFor] = useState<'series' | 'point'>('series')
   const [addOpen, setAddOpen] = useState(false)
   const [err, setErr] = useState('')
+  const { groups } = useMarkerGroups()
 
   const load = useCallback(async () => {
     if (!person || !id) return
@@ -62,6 +64,7 @@ export function BiomarkerDetailPage() {
   const target = currentTarget(targets, b.id)
   const status = last ? assess(last, target) : null
   const selPt = series.find((p) => p.m.id === selected) ?? null
+  const inGroups = groups.filter((g) => g.biomarkerIds.includes(b.id))
   const labs = [...new Set(meas.map((m) => m.lab_provider).filter(Boolean))]
 
   const addNote = async () => {
@@ -89,6 +92,12 @@ export function BiomarkerDetailPage() {
           <div className="muted">
             {person.display_name}{b.canonical_unit ? ` · ${b.canonical_unit}` : ''}{labs.length ? ` · from ${labs.join(', ')}` : ''}
           </div>
+          {inGroups.length > 0 && (
+            <div className="row small" style={{ marginTop: 6, gap: 10 }}>
+              <span className="muted">See with related markers:</span>
+              {inGroups.map((g) => <Link key={g.key} to={`/biomarkers/groups/${g.key}`}>{g.name}</Link>)}
+            </div>
+          )}
         </div>
         <div className="row">
           <button type="button" onClick={() => setAddOpen(true)}><Plus size={15} /> Add a result</button>

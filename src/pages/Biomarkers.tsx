@@ -11,6 +11,7 @@ import { StatusBadge, statusColor } from '../components/StatusBadge'
 import { TargetForm } from '../components/TargetForm'
 import { currentTarget, latestRows, needsAttention, rangeText, type Row } from '../lib/series'
 import { AREAS, inArea } from '../lib/areas'
+import { GroupLinks } from '../components/GroupLinks'
 import { buildSearchIndex, categoryLabel, categoryOf, searchMarkers } from '../lib/markerSearch'
 
 type SortKey = 'change' | 'status' | 'date'
@@ -146,6 +147,8 @@ export function BiomarkersPage() {
               {SORT_KEYS.flatMap((k) => (['desc', 'asc'] as const).map((d, i) => <option key={k + d} value={`${k}:${d}`}>{SORT_LABEL[k][i]}</option>))}
             </select>
           </div>
+
+          <GroupLinks rows={allRows} />
 
           {shown.length === 0 && <div className="card muted">No markers match your filter.</div>}
 

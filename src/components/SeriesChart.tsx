@@ -29,6 +29,24 @@ export function niceTicks(min: number, max: number, n = 5) {
   for (let v = lo; v <= hi + step / 2; v += step) out.push(+v.toPrecision(10))
   return out
 }
+/** Year labels for long spans, month labels for short ones. */
+export function timeTicks(x0: number, x1: number, most = 8) {
+  const out: { ms: number; label: string }[] = []
+  const years = (x1 - x0) / (365.25 * 86400000)
+  const d = new Date(x0)
+  if (years > 2.5) {
+    const stepY = Math.ceil(years / most)
+    for (let y = d.getUTCFullYear() + 1; Date.UTC(y, 0, 1) < x1; y += stepY) out.push({ ms: Date.UTC(y, 0, 1), label: String(y) })
+    return out
+  }
+  const stepM = years > 1.2 ? 3 : years > 0.5 ? 2 : 1
+  const y = d.getUTCFullYear()
+  for (let mo = Math.ceil((d.getUTCMonth() + 1) / stepM) * stepM; ; mo += stepM) {
+    const ms = Date.UTC(y, mo, 1)
+    if (ms >= x1) return out
+    out.push({ ms, label: new Date(ms).toLocaleDateString(undefined, { month: 'short', year: '2-digit', timeZone: 'UTC' }) })
+  }
+}
 export function outOfRange(p: { value: number; refLow: number | null; refHigh: number | null }) {
   return (p.refLow != null && p.value < p.refLow) || (p.refHigh != null && p.value > p.refHigh)
 }
@@ -73,23 +91,7 @@ export function SeriesChart({
     const X = (ms: number) => m.l + ((ms - x0) / (x1 - x0)) * (w - m.l - m.r)
     const Y = (v: number) => m.t + (1 - (v - y0) / (y1 - y0 || 1)) * (height - m.t - m.b)
     const clampY = (v: number | null, fallback: number) => Y(Math.min(y1, Math.max(y0, v ?? fallback)))
-    const xt: { x: number; label: string }[] = []
-    const years = (x1 - x0) / (365.25 * 86400000)
-    const d = new Date(x0)
-    if (years > 2.5) {
-      const stepY = Math.ceil(years / 8)
-      for (let y = d.getUTCFullYear() + 1; Date.UTC(y, 0, 1) < x1; y += stepY) xt.push({ x: X(Date.UTC(y, 0, 1)), label: String(y) })
-    } else {
-      const stepM = years > 1.2 ? 3 : years > 0.5 ? 2 : 1
-      let y = d.getUTCFullYear(), mo = d.getUTCMonth() + 1
-      mo = Math.ceil(mo / stepM) * stepM
-      for (;; mo += stepM) {
-        const ms = Date.UTC(y, mo, 1)
-        if (ms >= x1) break
-        const dd = new Date(ms)
-        xt.push({ x: X(ms), label: dd.toLocaleDateString(undefined, { month: 'short', year: '2-digit', timeZone: 'UTC' }) })
-      }
-    }
+    const xt = timeTicks(x0, x1).map((k) => ({ x: X(k.ms), label: k.label }))
     const bands = pts.map((p, i) => {
       if (p.refLow == null && p.refHigh == null) return null
       const left = i === 0 ? x0 : (xs[i - 1] + xs[i]) / 2

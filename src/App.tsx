@@ -33,6 +33,7 @@ import { OverviewPage } from './pages/Overview'
 import { TimelinePage } from './pages/Timeline'
 import { BiomarkersPage } from './pages/Biomarkers'
 import { BiomarkerDetailPage } from './pages/BiomarkerDetail'
+import { MarkerGroupPage } from './pages/MarkerGroup'
 import { BodyScansPage } from './pages/BodyScans'
 import { SupplementsPage } from './pages/Supplements'
 import { ImportPage } from './pages/Import'
@@ -209,6 +210,7 @@ function Shell() {
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/biomarkers" element={<BiomarkersPage />} />
           <Route path="/biomarkers/:id" element={<BiomarkerDetailPage />} />
+          <Route path="/biomarkers/groups/:key" element={<MarkerGroupPage />} />
           <Route path="/body" element={<BodyScansPage />} />
           <Route path="/supplements" element={<SupplementsPage />} />
           <Route path="/genetics" element={<GeneticsPage />} />

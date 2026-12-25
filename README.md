@@ -11,6 +11,10 @@ DEXA scans, diagnoses, supplements and routines, plus clean per-biomarker charts
 The homepage (`/`) shows one tile per health area. `src/lib/areas.ts` defines which markers belong to each area, how a
 tile picks the marker to lead with, and when a test counts as overdue.
 
+A group page (`/biomarkers/groups/:key`) stacks related markers on one date axis, with a table by blood draw. The ready-made
+groups are in `src/lib/markerGroups.ts`; a person's own groups are rows in `marker_groups`. Free testosterone gets one chart
+per lab there, because Quest and LabCorp report it on very different scales.
+
 ## Run locally
 
 ```
