@@ -85,10 +85,6 @@ export function OverviewPage() {
     return { total: rows.length, inRange, attention, overdue, latestDate }
   }, [rows, tiles])
 
-  if (!person) return null
-  if (!loaded) return <TilesSkeleton />
-
-  const empty = !meas.length && !events.length && !interventions.length && !wearableDaily.length
   const fitnessLowestHr = useMemo(
     () => compareToBaseline(wearableDaily.filter((r) => r.metric_slug === 'oura_lowest_hr')),
     [wearableDaily],
@@ -97,6 +93,11 @@ export function OverviewPage() {
     () => compareToBaseline(wearableDaily.filter((r) => r.metric_slug === 'oura_vo2_max')),
     [wearableDaily],
   )
+
+  if (!person) return null
+  if (!loaded) return <TilesSkeleton />
+
+  const empty = !meas.length && !events.length && !interventions.length && !wearableDaily.length
   const fitnessExtra = (fitnessLowestHr.recentAvg != null || fitnessVo2.latestValue != null) ? (
     <div className="row" style={{ gap: 6, marginTop: 2 }}>
       {fitnessLowestHr.recentAvg != null && (
