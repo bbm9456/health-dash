@@ -5,6 +5,7 @@ import * as XLSX from 'xlsx'
 import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import { normName, parseNumber, parseRange, toCanonical, toISODate } from '../lib/match'
+import { familyOf } from '../lib/series'
 import { CATEGORY_LABELS, EVENT_LABELS, type EventType, type Measurement } from '../lib/types'
 
 interface Row {
@@ -230,10 +231,13 @@ export function ImportPage() {
       })
       if (meas.length) { const { error } = await supabase.from('measurements').insert(meas); if (error) throw error }
 
+      const isSplit = (id: string) => { const f = biomarkers.find((b) => b.id === id); return !!f && biomarkers.some((b) => b.id !== id && familyOf(b) === familyOf(f)) }
       const learned = new Map<string, { biomarker_id: string; alias: string; lab_provider: string | null; household_id: string }>()
       for (const r of included) {
         if (r.auto || !r.biomarkerId || r.biomarkerId === '__new') continue
-        learned.set(normName(r.name), { biomarker_id: r.biomarkerId, alias: r.name, lab_provider: null, household_id: household.id })
+        // A split marker's name means different tests at different labs, so remember which lab this was.
+        const lab = isSplit(r.biomarkerId) ? (r as Row & { rowLab?: string }).rowLab || draft.lab || null : null
+        learned.set(`${lab ?? ''}|${normName(r.name)}`, { biomarker_id: r.biomarkerId, alias: r.name, lab_provider: lab, household_id: household.id })
       }
       for (const a of learned.values()) await supabase.from('biomarker_aliases').insert(a)
 

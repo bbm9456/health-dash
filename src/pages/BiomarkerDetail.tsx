@@ -11,11 +11,11 @@ import { SeverityBars, StatusBadge } from '../components/StatusBadge'
 import { TargetForm } from '../components/TargetForm'
 import { useMarkerGroups } from '../lib/markerGroups'
 import { Modal } from '../components/Modal'
-import { assess, currentTarget, deviation, deviationText, pctChange, rangeText, toSeries } from '../lib/series'
+import { assess, currentTarget, deviation, deviationText, familyOf, pctChange, rangeName, rangeText, toSeries } from '../lib/series'
 
 export function BiomarkerDetailPage() {
   const { id } = useParams()
-  const { person, biomarkerById, conversions } = useApp()
+  const { person, biomarkers, biomarkerById, conversions } = useApp()
   const b = biomarkerById.get(id ?? '')
   const [meas, setMeas] = useState<Measurement[]>([])
   const [targets, setTargets] = useState<Target[]>([])
@@ -53,7 +53,7 @@ export function BiomarkerDetailPage() {
     return c
   }, [notes])
   const markers = useMemo(() => showMarkers ? changesOf(ints).map((c) => ({ date: c.date, label: changeText(c) })) : [], [ints, showMarkers])
-  const relatedVariants = useMemo(() => (b ? variantsForBiomarker(b.slug, variants) : []), [b, variants])
+  const relatedVariants = useMemo(() => (b ? variantsForBiomarker(familyOf(b), variants) : []), [b, variants])
 
   if (!person) return null
   if (!b) return <div className="card">Marker not found. <Link to="/biomarkers">Back to biomarkers</Link></div>
@@ -64,6 +64,7 @@ export function BiomarkerDetailPage() {
   const target = currentTarget(targets, b.id)
   const status = last ? assess(last, target) : null
   const selPt = series.find((p) => p.m.id === selected) ?? null
+  const otherMethods = biomarkers.filter((x) => x.id !== b.id && familyOf(x) === familyOf(b))
   const inGroups = groups.filter((g) => g.biomarkerIds.includes(b.id))
   const labs = [...new Set(meas.map((m) => m.lab_provider).filter(Boolean))]
 
@@ -92,6 +93,12 @@ export function BiomarkerDetailPage() {
           <div className="muted">
             {person.display_name}{b.canonical_unit ? ` · ${b.canonical_unit}` : ''}{labs.length ? ` · from ${labs.join(', ')}` : ''}
           </div>
+          {(b.method || otherMethods.length > 0) && (
+            <div className="row small" style={{ marginTop: 6, gap: 10 }}>
+              {b.method && <span className="muted">{b.method}</span>}
+              {otherMethods.map((x) => <Link key={x.id} to={`/biomarkers/${x.id}`}>See {x.name}</Link>)}
+            </div>
+          )}
           {inGroups.length > 0 && (
             <div className="row small" style={{ marginTop: 6, gap: 10 }}>
               <span className="muted">See with related markers:</span>
@@ -143,7 +150,7 @@ export function BiomarkerDetailPage() {
           <div>{status ? <StatusBadge a={status} big /> : <span className="stat-val muted">–</span>}</div>
           <div className="muted xs">
             {last && (last.refLow != null || last.refHigh != null)
-              ? `Lab range ${rangeText(last.refLow, last.refHigh, fmtNum)}${last.m.lab_provider ? ` (${last.m.lab_provider})` : ''}`
+              ? `${rangeName(last)} ${rangeText(last.refLow, last.refHigh, fmtNum)}${last.printed ? ' (Quest and LabCorp combined)' : last.m.lab_provider ? ` (${last.m.lab_provider})` : ''}`
               : 'No lab range on the latest result'}
           </div>
         </div>
@@ -192,6 +199,7 @@ export function BiomarkerDetailPage() {
           markers={markers}
           points={series.map((p) => ({
             id: p.m.id, date: p.m.measured_on, value: p.value, refLow: p.refLow, refHigh: p.refHigh, lab: p.m.lab_provider,
+            printed: p.printed && (rangeText(p.printed.low, p.printed.high, fmtNum) || 'no range'),
             original: p.converted ? `${fmtNum(p.m.value)} ${p.m.unit}` : undefined, noteCount: noteCount.get(p.m.id) ?? 0,
           }))}
         />
@@ -261,7 +269,10 @@ export function BiomarkerDetailPage() {
                         )}
                         {p.converted && <div className="muted xs">{fmtNum(p.m.value)} {p.m.unit}</div>}
                       </td>
-                      <td className="num xs muted">{rangeText(p.refLow, p.refHigh, fmtNum) || p.m.ref_text || '–'}</td>
+                      <td className="num xs muted">
+                        {rangeText(p.refLow, p.refHigh, fmtNum) || p.m.ref_text || '–'}
+                        {p.printed && <div className="quiet">Printed: {rangeText(p.printed.low, p.printed.high, fmtNum) || 'none'}</div>}
+                      </td>
                       <td className="xs muted">{p.m.lab_provider}<div className="quiet">{p.m.raw_name}</div></td>
                       <td>
                         <button

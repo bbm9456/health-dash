@@ -17,6 +17,8 @@ export interface Practitioner {
 export interface Biomarker {
   id: string; slug: string; name: string; short_name: string | null; category: string
   canonical_unit: string | null; loinc_codes: string[]; sort_order: number; household_id: string | null
+  method_of: string | null // slug of the general marker, when this is one method's version of it
+  method: string | null
 }
 export interface Alias { id: string; biomarker_id: string; alias: string; lab_provider: string | null; household_id: string | null }
 export interface Conversion { biomarker_id: string; from_unit: string; factor: number; offset: number }
