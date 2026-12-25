@@ -34,6 +34,10 @@ npm run dev
 - `interventions` are supplements, medications, peptides and routines with start and stop dates. For all but routines,
   each row is one period at one dose and points at an `intervention_catalog` item (the person's pick list). A dose change
   (`change_dose`) closes one period and opens the next on the same day.
+- `review_items` hold the answers and open questions behind the Needs input page (`/needs-input`). Missing stop dates, missing doses
+  and events with `details.date_approximate` are found from the records themselves (`src/lib/review.ts`). An import adds a row for
+  anything else a person has to settle. `answer_review` corrects the record and keeps the earlier values in one step, and `undo_review`
+  puts them back.
 - `genetic_variants`, `documents` (original files).
 
 Access: household admins see everyone in the household. Other logins see only people shared with them in `person_access`.

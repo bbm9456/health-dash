@@ -29,11 +29,12 @@ const ms = (iso: string) => {
   return Date.UTC(y, m - 1, d)
 }
 
-export function TimelineChart({ events, interventions, schedules, selected, onSelect, from, to, onEvent, onIntervention, wearable }: {
+export function TimelineChart({ events, interventions, schedules, selected, onSelect, from, to, onEvent, onIntervention, wearable, needsInput }: {
   events: HealthEvent[]; interventions: Intervention[]; from: string; to: string
   schedules: Schedule[]; selected: { key: string; date: string } | null; onSelect: (s: { key: string; date: string } | null) => void
   onEvent: (e: HealthEvent) => void; onIntervention: (i: Intervention) => void
   wearable?: WearableLaneData | null
+  needsInput?: Set<string>   // records with an open question, marked with a small amber dot
 }) {
   const wrap = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(900)
@@ -123,6 +124,8 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
     )
   }))
 
+  const mark = (id: string, cx: number, cy: number) => needsInput?.has(id) &&
+    <circle cx={cx} cy={cy} r="3.5" fill="var(--warning)" stroke="var(--surface)" strokeWidth="1.2" pointerEvents="none" />
   const inView = (iso: string) => ms(iso) >= x0 && ms(iso) <= x1
   type Lane = typeof layout.sched[number]
   const pick = (key: string, date: string) => onSelect(selected?.key === key && selected.date === date ? null : { key, date })
@@ -181,6 +184,7 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
               <line x1={a} x2={b} y1={y} y2={y} stroke={color} strokeWidth="2.2" strokeDasharray={i.stop_date_unknown ? '3 3' : undefined} />
               {stopped && inView(i.stopped_on!) && <circle cx={b} cy={y} r="4" fill="var(--surface)" stroke={color} strokeWidth="2" />}
               {inView(i.started_on) && <circle cx={a} cy={y} r="4.5" fill={color} />}
+              {inView(i.started_on) && mark(i.id, a + 4, y - 5)}
             </g>
           )
         })}
@@ -347,8 +351,9 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
               {active && <circle cx={cx} cy={cy} r="11" fill={lane.color} fillOpacity="0.22" />}
               <circle cx={cx} cy={cy} r={active ? 7 : 5.75} fill={lane.color} stroke="var(--surface)" strokeWidth="2"
                 style={{ cursor: 'pointer' }} onClick={() => onEvent(e)}
-                onMouseMove={(ev) => { setHoverKey(e.id); show(ev, e.title, `${EVENT_LABELS[e.event_type]} · ${fmtDate(e.occurred_on)}`) }}
+                onMouseMove={(ev) => { setHoverKey(e.id); show(ev, e.title, `${EVENT_LABELS[e.event_type]} · ${fmtDate(e.occurred_on)}${needsInput?.has(e.id) ? ' · needs input' : ''}`) }}
                 onMouseLeave={() => { setHoverKey(null); setTip(null) }} />
+              {mark(e.id, cx + 5, cy - 6)}
             </g>
           )
         })}
