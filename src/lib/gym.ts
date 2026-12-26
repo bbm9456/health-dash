@@ -27,8 +27,8 @@ export const plannedVolume = (l: Lift) => l.sets.reduce((a, s) => a + setVolume(
 export const setLabel = (parts: Part[]) => parts.map(([w, r]) => `${w} × ${r}`).join(' + ')
 export const fmtLb = (n: number) => Math.round(n).toLocaleString('en-US')
 export const change = (now: number, before: number) => {
-  const d = Math.round((now / before - 1) * 100)
-  return `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}%`
+  const d = (now / before - 1) * 100
+  return `${d < 0 ? '−' : '+'}${d !== 0 && Math.abs(d) < 1 ? '<1' : Math.round(Math.abs(d))}%`
 }
 
 export type Nudge = 'rep' | 'weight'
@@ -42,7 +42,7 @@ export const nudge = (l: Lift, how: Nudge, step: number): Lift => ({
 
 const byNewest = (a: Workout, b: Workout) => b.day.localeCompare(a.day) || b.startedAt.localeCompare(a.startedAt)
 
-/** The session to beat: the last one of the same plan with this exercise, or else the last one of any plan. */
+/** The session to copy sets from: the last one of the same plan with this exercise, or else the last one of any plan. */
 export function lastTime(all: Workout[], exerciseId: string, before: Pick<Workout, 'id' | 'planId' | 'day' | 'startedAt'>): { day: string; lift: Lift } | null {
   const past = all
     .filter((w) => w.id !== before.id && (w.day < before.day || (w.day === before.day && w.startedAt < before.startedAt)))
@@ -52,7 +52,7 @@ export function lastTime(all: Workout[], exerciseId: string, before: Pick<Workou
       const sets = l?.sets.filter((s) => s.done) ?? []
       return sets.length ? [{ planId: w.planId, day: w.day, lift: { exerciseId, sets } }] : []
     })
-  return past.find((p) => p.planId === before.planId) ?? past[0] ?? null
+  return (before.planId && past.find((p) => p.planId === before.planId)) || past[0] || null
 }
 
 /** Sets to open an exercise with: what was done last time, not yet checked off. */
@@ -103,4 +103,41 @@ export function fromRow(row: WorkoutRow): Workout {
     id: row.id, planId: row.plan_id, name: row.name, day: row.performed_on,
     startedAt: row.started_at, finishedAt: row.finished_at, lifts: [...lifts.values()],
   }
+}
+
+/**
+ * Where one exercise, or all of them together, stands this week. The target is the last full week's total: the last week that
+ * matched or beat its own target. So a light or missed week leaves the target where it was, and the first week logged sets it.
+ * Weeks run Monday to Sunday.
+ */
+export interface Goal { target: number; done: number; from: string | null }
+export function weekGoal(all: Workout[], day: string, exerciseId: string | null): Goal {
+  const now = weekOf(day)
+  const weeks = new Map<string, number>()
+  for (const w of all) {
+    const week = weekOf(w.day)
+    if (week > now) continue
+    for (const l of w.lifts) if (!exerciseId || l.exerciseId === exerciseId) weeks.set(week, (weeks.get(week) ?? 0) + doneVolume(l))
+  }
+  const goal: Goal = { target: 0, done: weeks.get(now) ?? 0, from: null }
+  for (const [week, volume] of [...weeks].sort(([a], [b]) => a.localeCompare(b))) {
+    if (week < now && volume > 0 && volume >= goal.target) { goal.target = volume; goal.from = week }
+  }
+  return goal
+}
+
+/** How a week's volume compares with its target, in a few words. */
+export const standing = ({ target, done }: Pick<Goal, 'target' | 'done'>) => target === 0 ? 'No target yet'
+  : done < target ? `${fmtLb(Math.ceil(target - done))} lb to go`
+    : done === target ? 'Target matched' : `${change(done, target)} past target`
+
+/** How many more sets like this one it takes to go past the target. */
+export const setsToPass = ({ target, done }: Pick<Goal, 'target' | 'done'>, set: GymSet | undefined) => {
+  const v = set ? setVolume(set) : 0
+  return target > 0 && done <= target && v > 0 ? Math.floor((target - done) / v) + 1 : 0
+}
+/** Days left in the week, today included. */
+export const daysLeft = (day: string) => {
+  const [y, m, d] = day.split('-').map(Number)
+  return 7 - (new Date(y, m - 1, d).getDay() + 6) % 7
 }

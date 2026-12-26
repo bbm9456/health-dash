@@ -11,7 +11,7 @@ export interface GymData {
 export type SyncState = 'saved' | 'waiting' | 'failed'
 interface Snapshot { data: GymData; sync: SyncState; error: string | null }
 
-const HISTORY = 200
+const HISTORY = 400
 const empty = (): GymData => ({
   exercises: [], plans: [], workouts: [], unsent: { exercises: [], plans: [], workouts: [], deleted: [] },
 })
@@ -27,6 +27,7 @@ export class GymStore {
   private timer: number | undefined
   private running: Promise<void> | null = null
   private again = false
+  private read = false
 
   constructor(userId: string, personId: string) {
     this.personId = personId
@@ -79,8 +80,12 @@ export class GymStore {
     })
   }
 
-  /** Sends what is waiting, then reads the latest. A call made while one is running gets a run of its own after it. */
-  sync = (): Promise<void> => {
+  /**
+   * Sends what is waiting and, when asked, reads the latest from the server. After a set it only sends, to go easy on a weak
+   * signal. A call made while one is running gets a run of its own after it.
+   */
+  sync = (read = false): Promise<void> => {
+    this.read ||= read
     if (this.running) { this.again = true; return this.running }
     this.running = this.run().finally(() => {
       this.running = null
@@ -94,7 +99,7 @@ export class GymStore {
       const { data: auth } = await supabase.auth.getSession()
       if (!auth.session) return
       await this.send()
-      await this.load()
+      if (this.read) { await this.load(); this.read = false }
       this.set({ sync: pending(this.snap.data) ? 'waiting' : 'saved', error: null })
     } catch (e) {
       const message = (e as { message?: string }).message ?? String(e)

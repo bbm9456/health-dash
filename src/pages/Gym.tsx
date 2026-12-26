@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { Check, ChevronLeft, Minus, Plus } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -6,12 +6,14 @@ import { fmtDate, today } from '../lib/app'
 import { GymStore } from '../lib/gymStore'
 import { rememberGymUser } from '../lib/gymUser'
 import {
-  change, doneVolume, fmtLb, lastTime, nudge, plannedVolume, setLabel, startingSets, weekOf, weeklyVolume,
-  type Exercise, type GymSet, type Lift, type Part, type Plan, type Workout,
+  daysLeft, doneVolume, fmtLb, lastTime, nudge, plannedVolume, setLabel, setsToPass, standing, startingSets, weekGoal, weekOf, weeklyVolume,
+  type Exercise, type Goal, type GymSet, type Lift, type Part, type Plan, type Workout,
 } from '../lib/gym'
 import './gym.css'
 
 const WEEKS = 8
+/** A date without its year, for recent days. */
+const shortDate = (iso: string | null) => fmtDate(iso).replace(/,? \d{4}$/, '')
 const UNDO_MS = 6000
 
 interface Who { id: string; name: string; several: boolean }
@@ -54,13 +56,15 @@ function Gym({ userId, who, signedIn }: { userId: string; who: Who; signedIn: bo
   const [store] = useState(() => new GymStore(userId, who.id))
   const { data, sync, error } = useSyncExternalStore(store.subscribe, store.get)
   const [openId, setOpenId] = useState<string | null>(() => activeWorkout(data.workouts)?.id ?? null)
+  const [openLift, setOpenLift] = useState<string | null>(null)
   const [undo, setUndo] = useState<Undo | null>(null)
 
   useEffect(() => {
     if (!signedIn) return
-    const run = () => { void store.sync() }
+    const run = () => { void store.sync(true) }
     run()
-    const onVisible = () => run() // going to the background too, so the last set isn't left behind
+    // On the way to the background too, so the last set isn't left behind.
+    const onVisible = () => { void store.sync(document.visibilityState === 'visible') }
     window.addEventListener('online', run)
     document.addEventListener('visibilitychange', onVisible)
     const timer = window.setInterval(() => { if (store.get().sync !== 'saved') run() }, 30000)
@@ -87,8 +91,8 @@ function Gym({ userId, who, signedIn }: { userId: string; who: Who; signedIn: bo
   return (
     <div className="gym">
       {open
-        ? <WorkoutScreen key={open.id} store={store} workout={open} status={status} onUndo={setUndo} onClose={() => { setUndo(null); setOpenId(null) }} />
-        : <HomeScreen store={store} who={who} status={status} onUndo={setUndo} onOpen={(id) => { setUndo(null); setOpenId(id) }} />}
+        ? <WorkoutScreen key={open.id} store={store} workout={open} startWith={openLift} status={status} onUndo={setUndo} onClose={() => { setUndo(null); setOpenId(null) }} />
+        : <HomeScreen store={store} who={who} status={status} onUndo={setUndo} onOpen={(id, exerciseId) => { setUndo(null); setOpenLift(exerciseId ?? null); setOpenId(id) }} />}
       {undo && (
         <div className="gym-toast" role="status">
           <span>{undo.text}</span>
@@ -102,24 +106,60 @@ function Gym({ userId, who, signedIn }: { userId: string; who: Who; signedIn: bo
 const activeWorkout = (all: Workout[], planId?: string) =>
   all.find((w) => !w.finishedAt && w.day === today() && (planId === undefined || w.planId === planId))
 
-/* ---------- home: weekly volume, workouts to start, history ---------- */
+/* ---------- home: this week against its target, workouts to start, history ---------- */
+
+/** Solid is done, pale is still planned for today, and the mark is the target. */
+function GoalBar({ goal, planned = goal.done, small }: { goal: Goal; planned?: number; small?: boolean }) {
+  const max = Math.max(planned, goal.target, 1) * 1.04
+  const mark = goal.target / max * 100
+  return (
+    <div className={`gym-bar ${small ? 'small' : ''}`} aria-hidden="true">
+      <i style={{ width: `${planned / max * 100}%` }} />
+      <i style={{ width: `${goal.done / max * 100}%` }} />
+      {goal.target > 0 && <><b style={{ left: `${mark}%` }} />{!small && <span style={{ right: `${100 - mark}%` }}>Target {fmtLb(goal.target)}</span>}</>}
+    </div>
+  )
+}
+
+function WeekChart({ workouts, exerciseId }: { workouts: Workout[]; exerciseId: string | null }) {
+  const weeks = weeklyVolume(workouts, today(), WEEKS, exerciseId)
+  const max = Math.max(...weeks.map((w) => w.volume))
+  return (
+    <div className="gym-chart" role="img" aria-label={`Weekly volume in pounds: ${weeks.map((w) => `week of ${fmtDate(w.week)}, ${fmtLb(w.volume)}`).join('; ')}`}>
+      {weeks.map((w, i) => (
+        <div key={w.week} className={i === WEEKS - 1 ? 'now' : ''}>
+          {w.volume > 0 && (w.volume >= 9950 ? `${Math.round(w.volume / 1000)}k` : w.volume >= 1000 ? `${(w.volume / 1000).toFixed(1)}k` : Math.round(w.volume))}
+          <i style={{ height: `${max ? w.volume / max * 75 : 0}%` }} />
+          {i === WEEKS - 1 ? 'Now' : `${WEEKS - 1 - i}w`}
+        </div>
+      ))}
+    </div>
+  )
+}
 
 function HomeScreen({ store, who, status, onUndo, onOpen }: {
-  store: GymStore; who: Who; status: string; onUndo: (u: Undo | null) => void; onOpen: (id: string) => void
+  store: GymStore; who: Who; status: string; onUndo: (u: Undo | null) => void; onOpen: (id: string, exerciseId?: string) => void
 }) {
   const { data } = store.get()
   const [pick, setPick] = useState<string | null>(null)
   const [name, setName] = useState('')
-  const weeks = useMemo(() => weeklyVolume(data.workouts, today(), WEEKS, pick), [data.workouts, pick])
-  const now = weeks[WEEKS - 1].volume, before = weeks[WEEKS - 2].volume
-  const max = Math.max(...weeks.map((w) => w.volume))
+  const total = weekGoal(data.workouts, today(), null)
+  const left = daysLeft(today())
   const plans = data.plans.filter((p) => !p.archived)
   const past = data.workouts.filter((w) => w.lifts.some((l) => doneVolume(l) > 0))
     .sort((a, b) => b.day.localeCompare(a.day) || b.startedAt.localeCompare(a.startedAt))
-  const lifts = data.exercises.map((e) => {
-    const [last, current] = weeklyVolume(data.workouts, today(), 2, e.id)
-    return { e, last: last.volume, current: current.volume }
-  }).sort((a, b) => b.current - a.current || b.last - a.last || a.e.name.localeCompare(b.e.name))
+  const lifts = data.exercises.map((e) => ({ e, goal: weekGoal(data.workouts, today(), e.id) }))
+    .sort((a, b) => (b.goal.target - b.goal.done) - (a.goal.target - a.goal.done) || a.e.name.localeCompare(b.e.name))
+  // A target holds until it is matched, so a lift dropped from every workout and not done for a month stops asking for volume.
+  const recent = weekOf(today(), 4)
+  const current = new Set([...plans.flatMap((p) => p.exerciseIds), ...past.filter((w) => w.day >= recent).flatMap((w) => w.lifts.map((l) => l.exerciseId))])
+  const groups = [
+    { title: 'Still to do this week', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && current.has(e.id)) },
+    { title: 'Past target', lifts: lifts.filter(({ goal: g }) => g.target > 0 && g.done > g.target) },
+    { title: 'No target yet', lifts: lifts.filter(({ goal: g }) => g.target === 0) },
+    { title: 'Not in use', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && !current.has(e.id)) },
+  ]
+  const older = (g: Goal) => g.from !== null && g.from !== weekOf(today(), 1)
 
   const start = (plan: Plan) => {
     const active = activeWorkout(data.workouts, plan.id)
@@ -139,6 +179,17 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
     setName('')
     start(plan)
   }
+  /** Adds sets of one lift today, in the workout under way or else in one of its own. */
+  const log = (e: Exercise) => {
+    const active = activeWorkout(data.workouts)
+    const w: Workout = active ?? {
+      id: crypto.randomUUID(), planId: null, name: 'Extra sets', day: today(), startedAt: new Date().toISOString(), finishedAt: null, lifts: [],
+    }
+    if (!w.lifts.some((l) => l.exerciseId === e.id)) {
+      store.putWorkout({ ...w, lifts: [...w.lifts, { exerciseId: e.id, sets: startingSets(lastTime(data.workouts, e.id, w)) }] })
+    }
+    onOpen(w.id, e.id)
+  }
   const removePlan = (plan: Plan) => {
     store.putPlan({ ...plan, archived: true })
     onUndo({ text: `${plan.name} removed`, undo: () => store.putPlan(plan) })
@@ -151,18 +202,13 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
         <span className="gym-dim">{status || (who.several ? who.name : '')}</span>
       </div>
       {past.length > 0 && <>
-        <h1>{pick ? data.exercises.find((e) => e.id === pick)?.name : 'All lifts'}</h1>
-        <p>{fmtLb(now)} lb so far this week. {before === 0 ? 'Nothing logged last week.'
-          : now >= before ? <><strong>{change(now, before)}</strong> on last week.</> : `${fmtLb(before - now)} lb to match last week.`}</p>
-        <div className="gym-chart" role="img" aria-label={`Weekly volume in pounds: ${weeks.map((w) => `week of ${fmtDate(w.week)}, ${fmtLb(w.volume)}`).join('; ')}`}>
-          {weeks.map((w, i) => (
-            <div key={w.week} className={i === WEEKS - 1 ? 'now' : ''}>
-              {w.volume > 0 && (w.volume >= 9950 ? `${Math.round(w.volume / 1000)}k` : w.volume >= 1000 ? `${(w.volume / 1000).toFixed(1)}k` : Math.round(w.volume))}
-              <i style={{ height: `${max ? w.volume / max * 75 : 0}%` }} />
-              {i === WEEKS - 1 ? 'Now' : `${WEEKS - 1 - i}w`}
-            </div>
-          ))}
+        <h1>This week</h1>
+        <GoalBar goal={total} />
+        <div className="gym-row">
+          <span><strong>{fmtLb(total.done)} lb</strong> <span className="gym-dim">all lifts</span></span>
+          <span className={total.done > total.target ? 'gym-pct num' : 'num'}>{standing(total)}</span>
         </div>
+        <p className="gym-dim">{older(total) && `Target from the week of ${shortDate(total.from)}. `}{left === 1 ? 'Last day. A new week starts tomorrow.' : `${left} days left, counting today. A new week starts Monday.`}</p>
       </>}
 
       {plans.length === 0 && <><h1>Set up your first workout</h1><p>Name it, then add the lifts you do. Next time it opens with the weights and reps you did last.</p></>}
@@ -174,7 +220,7 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
             const last = past.find((w) => w.planId === p.id)
             return (
               <button key={p.id} type="button" onClick={() => start(p)}>
-                <span><strong>{p.name}</strong><br /><span className="gym-dim">{last ? `Last done ${last.day === today() ? 'today' : fmtDate(last.day)}` : `${p.exerciseIds.length} lifts`}</span></span>
+                <span><strong>{p.name}</strong><br /><span className="gym-dim">{last ? `Last done ${last.day === today() ? 'today' : shortDate(last.day)}` : `${p.exerciseIds.length} lifts`}</span></span>
                 <span className="gym-link">{active ? 'Continue' : 'Start'}</span>
               </button>
             )
@@ -186,18 +232,33 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
         <button type="submit">Create</button>
       </form>
 
-      {lifts.length > 0 && <>
-        <h2>Lifts this week</h2>
-        <div className="gym-list">
-          <button type="button" aria-pressed={pick === null} onClick={() => setPick(null)}><span>All lifts</span></button>
-          {lifts.map(({ e, last, current }) => (
-            <button key={e.id} type="button" aria-pressed={pick === e.id} onClick={() => setPick(e.id)}>
-              <span>{e.name}</span>
-              <span className={current ? 'num' : 'gym-dim'}>{current ? `${fmtLb(current)} lb${last ? `, ${change(current, last)}` : ''}` : last ? `${fmtLb(last)} last week` : 'Not yet'}</span>
-            </button>
-          ))}
-        </div>
-      </>}
+      {past.length > 0 && groups.map((g) => g.lifts.length > 0 && (
+        <section key={g.title}>
+          <h2>{g.title}</h2>
+          <div className="gym-list">
+            {g.lifts.map(({ e, goal }) => {
+              const like = lastTime(data.workouts, e.id, { id: '', planId: null, day: '9999-12-31', startedAt: '' })?.lift.sets[0]
+              const sets = setsToPass(goal, like)
+              return (
+                <div key={e.id} className={pick === e.id ? 'open' : ''}>
+                  <button type="button" className="gym-goal" aria-expanded={pick === e.id} onClick={() => setPick(pick === e.id ? null : e.id)}>
+                    <span className="gym-row"><strong>{e.name}</strong><span className={goal.target && goal.done > goal.target ? 'gym-up num' : 'num'}>{goal.target ? standing(goal) : `${fmtLb(goal.done)} lb`}</span></span>
+                    {goal.target > 0 && <GoalBar goal={goal} small />}
+                    {goal.target > 0 && <span className="gym-dim num">{fmtLb(goal.done)} of {fmtLb(goal.target)} lb{like && sets > 0 && `, about ${sets} more ${sets === 1 ? 'set' : 'sets'} of ${setLabel(like.parts)}`}</span>}
+                  </button>
+                  {pick === e.id && <div className="gym-detail">
+                    {older(goal) && <p className="gym-dim">Target from the week of {shortDate(goal.from)}, your last full week.</p>}
+                    <WeekChart workouts={data.workouts} exerciseId={e.id} />
+                    <button type="button" onClick={() => log(e)}>Log sets today</button>
+                  </div>}
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      ))}
+
+      {past.length > 0 && <><h2>Last {WEEKS} weeks, all lifts</h2><WeekChart workouts={data.workouts} exerciseId={null} /></>}
 
       {past.length > 0 && <>
         <h2>History</h2>
@@ -233,12 +294,15 @@ function InstallHint() {
 
 const firstOpen = (l: Lift | undefined) => l?.sets.findIndex((s) => !s.done) ?? -1
 
-function WorkoutScreen({ store, workout, status, onUndo, onClose }: {
-  store: GymStore; workout: Workout; status: string; onUndo: (u: Undo | null) => void; onClose: () => void
+function WorkoutScreen({ store, workout, startWith, status, onUndo, onClose }: {
+  store: GymStore; workout: Workout; startWith: string | null; status: string; onUndo: (u: Undo | null) => void; onClose: () => void
 }) {
   const { data } = store.get()
-  const [li, setLi] = useState(() => Math.max(0, workout.lifts.findIndex((l) => firstOpen(l) >= 0)))
-  const [si, setSi] = useState(() => firstOpen(workout.lifts[Math.max(0, workout.lifts.findIndex((l) => firstOpen(l) >= 0))]))
+  const [li, setLi] = useState(() => {
+    const asked = workout.lifts.findIndex((l) => l.exerciseId === startWith)
+    return asked >= 0 ? asked : Math.max(0, workout.lifts.findIndex((l) => firstOpen(l) >= 0))
+  })
+  const [si, setSi] = useState(() => firstOpen(workout.lifts[li]))
   const [pi, setPi] = useState(0)
   const [restFrom, setRestFrom] = useState<number | null>(null)
   const [adding, setAdding] = useState(workout.lifts.length === 0)
@@ -247,8 +311,8 @@ function WorkoutScreen({ store, workout, status, onUndo, onClose }: {
   const step = exercise?.step ?? 5
   const set = lift?.sets[si] as GymSet | undefined
   const part = Math.min(pi, (set?.parts.length ?? 1) - 1)
-  const last = lift ? lastTime(data.workouts, lift.exerciseId, workout) : null
-  const lastVolume = last ? doneVolume(last.lift) : 0
+  // The week the workout belongs to, so an old one opened from history shows its own week.
+  const goal: Goal = lift ? weekGoal(data.workouts, workout.day, lift.exerciseId) : { target: 0, done: 0, from: null }
 
   const selected = useRef<HTMLDivElement>(null)
   useEffect(() => { selected.current?.scrollIntoView({ block: 'nearest' }) }, [li, si, lift?.sets.length])
@@ -363,9 +427,8 @@ function WorkoutScreen({ store, workout, status, onUndo, onClose }: {
   }
 
   const nextLift = workout.lifts.findIndex((l) => firstOpen(l) >= 0)
-  const done = lift ? doneVolume(lift) : 0, planned = lift ? plannedVolume(lift) : 0
-  const max = Math.max(planned, lastVolume, 1) * 1.04
-  const lastLabel = !last ? '' : weekOf(last.day) === weekOf(workout.day, 1) ? 'Last week' : fmtDate(last.day).replace(/,? \d{4}$/, '')
+  const planned = lift ? goal.done + plannedVolume(lift) - doneVolume(lift) : 0
+  const needed = setsToPass(goal, lift?.sets[lift.sets.length - 1])
 
   return <>
     <main className="gym-top">
@@ -387,20 +450,16 @@ function WorkoutScreen({ store, workout, status, onUndo, onClose }: {
 
       {adding || !lift ? <AddLift store={store} used={workout.lifts.map((l) => l.exerciseId)} onPick={addExercise} /> : <>
         <h1>{exercise?.name ?? 'Lift'}</h1>
-        <div className="gym-bar" aria-hidden="true">
-          <i style={{ width: `${planned / max * 100}%` }} />
-          <i style={{ width: `${done / max * 100}%` }} />
-          {lastVolume > 0 && <><b style={{ left: `${lastVolume / max * 100}%` }} /><span style={{ right: `${100 - lastVolume / max * 100}%` }}>{lastLabel} {fmtLb(lastVolume)}</span></>}
-        </div>
+        <GoalBar goal={goal} planned={planned} />
         <div className="gym-row">
-          <span><strong>{fmtLb(done)} lb</strong> <span className="gym-dim">done{done === planned ? '' : `, ${fmtLb(planned)} planned`}</span></span>
-          {lastVolume > 0 && <span className={`gym-pct num ${planned < lastVolume ? 'neg' : ''}`}>{change(planned, lastVolume)}</span>}
+          <span><strong>{fmtLb(goal.done)} lb</strong> <span className="gym-dim">this week</span></span>
+          <span className={goal.target > 0 && goal.done > goal.target ? 'gym-pct num' : 'num'}>{standing(goal)}</span>
         </div>
-        {firstOpen(lift) >= 0 && lastVolume > 0 && (
+        {firstOpen(lift) >= 0 && goal.target > 0 && (
           <div className="gym-nudge">
             {(['rep', 'weight'] as const).map((how) => {
-              const total = plannedVolume(nudge(lift, how, step))
-              return <button key={how} type="button" onClick={() => applyNudge(how)}>{how === 'rep' ? '+1 rep each set' : `+${step} lb each set`}<small>{fmtLb(total)} lb, {change(total, lastVolume)}</small></button>
+              const week = goal.done + plannedVolume(nudge(lift, how, step)) - doneVolume(lift)
+              return <button key={how} type="button" onClick={() => applyNudge(how)}>{how === 'rep' ? '+1 rep each set' : `+${step} lb each set`}<small>{standing({ target: goal.target, done: week })}</small></button>
             })}
           </div>
         )}
@@ -444,7 +503,10 @@ function WorkoutScreen({ store, workout, status, onUndo, onClose }: {
           </div>
           <button type="button" className="gym-go" onClick={() => finishSet(si)}>{set.done ? 'Save' : 'Done'}: {setLabel(set.parts)}</button>
         </> : <>
-          <div className="gym-row gym-sum"><strong>{exercise?.name}: {fmtLb(done)} lb{lastVolume > 0 && `, ${change(done, lastVolume)}`}</strong><Rest from={restFrom} /></div>
+          <div className="gym-row gym-sum">
+            <span><strong>{standing(goal)}</strong>{needed > 0 && <><br /><span className="gym-dim">{needed} more {needed === 1 ? 'set' : 'sets'} like the last one to pass your target</span></>}</span>
+            <Rest from={restFrom} />
+          </div>
           {nextLift >= 0
             ? <button type="button" className="gym-go" onClick={() => goTo(nextLift)}>Next: {data.exercises.find((e) => e.id === workout.lifts[nextLift].exerciseId)?.name}</button>
             : <button type="button" className="gym-go" onClick={finish}>{workout.finishedAt ? 'Close' : 'Finish workout'}</button>}
