@@ -6,6 +6,9 @@ export const supabase = createClient(
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string,
 )
 
+/** Signs out this browser only. Supabase would otherwise end every login, so signing out on a computer would sign the phone out too. */
+export const signOut = () => supabase.auth.signOut({ scope: 'local' })
+
 const PAGE = 1000
 
 /** Every measurement for a person, oldest first. Supabase returns at most 1000 rows per request, so read in pages. */

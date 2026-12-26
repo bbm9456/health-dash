@@ -45,6 +45,20 @@ Everyone, which includes ones not linked to any visit. The rows themselves are s
 
 Access: household admins see everyone in the household. Other logins see only people shared with them in `person_access`.
 
+## Gym app
+
+`/gym` (`src/pages/Gym.tsx`) logs strength workouts on a phone. It is its own Home Screen app with its own manifest, and it
+loads without the rest of the record.
+
+- `exercises`, `workout_plans`, `workouts` and `workout_sets` (migration `0015_workouts.sql`) hold the data. Only completed sets are
+  stored. A weight change within a set adds a row with the next `part_no`. `volume_lb` is weight times reps.
+- Targets run by the week, Monday to Sunday, for each lift and for all lifts together. The target is the last full week's total: the
+  last week that matched or beat its own target, so a light week doesn't lower it (`weekGoal` in `src/lib/gym.ts`).
+- `src/lib/gymStore.ts` keeps everything on the phone first and sends it when there is a signal. `save_workout` replaces a
+  workout's sets in one step, so sending twice is safe.
+- `public/gym-sw.js` lets the page open with no signal. Its scope is `/gym` only.
+- `ai_reader` keys can't read workouts.
+
 ## AI access
 
 AI tools read the data through `https://hvuoclgqnfyzgltnrckr.supabase.co/functions/v1/health-mcp`, sending a key made on the
