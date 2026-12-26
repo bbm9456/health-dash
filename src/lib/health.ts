@@ -6,11 +6,12 @@ import type {
   Biomarker, Conversion, DexaRegion, DexaRegionKey, EventType, HealthEvent, Intervention, Measurement, Note, Target, Variant,
 } from './types.ts'
 
-export type Area = 'labs' | 'body_scans' | 'supplements' | 'events' | 'genetics' | 'notes'
+export type Area = 'labs' | 'body_scans' | 'supplements' | 'events' | 'genetics' | 'notes' | 'wearables'
 export const AREAS: Record<Area, string> = {
   labs: 'Labs and vitals', body_scans: 'Body scans', supplements: 'Supplements, meds and routines',
-  events: 'Visits, imaging and procedures', genetics: 'DNA findings', notes: 'Notes',
+  events: 'Visits, imaging and procedures', genetics: 'DNA findings', notes: 'Notes', wearables: 'Wearable readings',
 }
+export interface WearableDay { day: string; biomarker_id: string; source: string; value: number | null; value_text: string | null; unit: string | null }
 export interface Named { id: string; name: string; specialty?: string | null }
 export interface HealthData {
   age: number | null; sex: string | null
@@ -18,6 +19,7 @@ export interface HealthData {
   notShared: Area[]       // whole areas the reader may not see
   biomarkers: Biomarker[]; conversions: Conversion[]; measurements: Measurement[]; targets: Target[]
   events: HealthEvent[]; regions: DexaRegion[]; interventions: Intervention[]; variants: Variant[]; notes: Note[]
+  wearables: WearableDay[] // only filled for the wearable tool
   practitioners: Named[]; facilities: Named[]
 }
 
@@ -167,6 +169,51 @@ export const variantOut = (v: Variant) => ({
   id: v.id, gene: v.gene, rsid: v.rsid, genotype: v.genotype, significance: v.significance, interpretation: v.interpretation, source: v.source,
 })
 
+// ---------- wearables ----------
+/** Zero is not a possible reading for these, so it means the ring recorded nothing. */
+const NEVER_ZERO = ['oura_hrv', 'oura_lowest_hr', 'oura_avg_hr', 'oura_breathing_rate', 'oura_spo2']
+const shiftDay = (day: string, by: number) => new Date(Date.parse(day) + by * 86400000).toISOString().slice(0, 10)
+/** The Monday of a day's week, or the first of its month. */
+const periodStart = (day: string, by: 'week' | 'month') => (by === 'month' ? `${day.slice(0, 7)}-01` : shiftDay(day, -((new Date(day).getUTCDay() + 6) % 7)))
+const stats = (rows: { value: number }[]) => {
+  const v = rows.map((r) => r.value)
+  return { average: round(v.reduce((a, b) => a + b, 0) / v.length, 4), low: Math.min(...v), high: Math.max(...v), readings: v.length }
+}
+/** Wearable markers by name, short name or slug: exactly if possible, then by part of the name, then by description. */
+function findWearables(all: Biomarker[], q: string) {
+  const t = q.trim().toLowerCase(), names = (b: Biomarker) => [b.id, b.slug, b.name, b.short_name ?? ''].map((x) => x.toLowerCase())
+  const tests = [(b: Biomarker) => names(b).includes(t), (b: Biomarker) => names(b).some((n) => n.includes(t)), (b: Biomarker) => !!b.description?.toLowerCase().includes(t)]
+  return tests.map((f) => all.filter(f)).find((hits) => hits.length) ?? []
+}
+export function wearables(d: HealthData, o: { from: string; to?: string; metrics?: string[]; group_by?: 'week' | 'month'; daily: boolean }) {
+  const slug = new Map(d.biomarkers.map((b) => [b.id, b.slug]))
+  const rows = d.wearables.filter((r) => r.day >= o.from && (!o.to || r.day <= o.to) && r.value != null && !(r.value === 0 && NEVER_ZERO.includes(slug.get(r.biomarker_id) ?? '')))
+    .sort(byDate((r) => r.day)) as (WearableDay & { value: number })[]
+  // A very long range is cut to the days that have readings, so it does not list years without any.
+  const long = Date.parse(o.to ?? rows.at(-1)?.day ?? o.from) - Date.parse(o.from) > 400 * 86400000
+  const from = long ? rows[0]?.day ?? o.from : o.from, to = (long ? null : o.to) ?? rows.at(-1)?.day ?? from
+  const days: string[] = []
+  for (let day = from; day <= to; day = shiftDay(day, 1)) days.push(day)
+  const present = d.biomarkers.filter((b) => rows.some((r) => r.biomarker_id === b.id))
+  const asked = o.metrics?.map((q) => ({ q, hits: findWearables(present, q) }))
+  const chosen = asked ? present.filter((b) => asked.some((x) => x.hits.includes(b))) : present
+  const missed = asked?.filter((x) => !x.hits.length).map((x) => x.q) ?? []
+  return {
+    from, to, days_in_range: days.length,
+    metrics: chosen.map((b) => {
+      const mine = rows.filter((r) => r.biomarker_id === b.id), has = new Set(mine.map((r) => r.day))
+      const by = o.group_by
+      return {
+        biomarker_id: b.id, name: b.name, about: b.description ?? null, unit: mine[0].unit ?? b.canonical_unit, sources: [...new Set(mine.map((r) => r.source))],
+        ...stats(mine), latest: { day: mine.at(-1)!.day, value: mine.at(-1)!.value },
+        ...(by ? { [`by_${by}`]: [...new Set(mine.map((r) => periodStart(r.day, by)))].map((start) => ({ starts: start, ...stats(mine.filter((r) => periodStart(r.day, by) === start)) })) } : {}),
+        ...(o.daily ? { daily: mine.map((r) => ({ day: r.day, value: r.value, ...(r.value_text ? { text: r.value_text } : {}) })), days_without_reading: days.filter((x) => !has.has(x)) } : {}),
+      }
+    }),
+    no_results_for: missed, ...(missed.length ? { available: present.map((b) => b.name) } : {}),
+  }
+}
+
 // ---------- search ----------
 export function search(d: HealthData, q: string) {
   const t = q.trim().toLowerCase()
@@ -193,6 +240,7 @@ export const HOW_TO_READ = [
   'A marker whose name or method names a test method is kept apart from its other versions. Do not compare values or trends between them.',
   'When both Quest and LabCorp have tested a marker, lab_range uses the strictest limits among the range printed with the result and each lab\'s latest range. printed_lab_range is what that result\'s own lab printed, if different.',
   'Specialty panels and home meter readings use their own scales. Do not compare them with standard labs.',
+  'Daily wearable readings (HRV, sleep, heart rate, steps and so on) are kept apart from labs. They are the device\'s own estimates. Connected tools read them with get_wearable_readings.',
 ]
 export function summarize(d: HealthData, today: string) {
   const all = markers(d), standard = all.filter((m) => m.group === 'standard'), scans = bodyScans(d)

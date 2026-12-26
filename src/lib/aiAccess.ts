@@ -41,6 +41,6 @@ export async function fetchHealthData(person: Person, shared: {
   ])
   return {
     sensitive,
-    data: { ...shared, age: ageOn(person.birth_date, today()), sex: person.sex, withheld: 0, notShared: [], measurements, targets, events, regions, interventions, variants, notes },
+    data: { ...shared, age: ageOn(person.birth_date, today()), sex: person.sex, withheld: 0, notShared: [], measurements, targets, events, regions, interventions, variants, notes, wearables: [] },
   }
 }

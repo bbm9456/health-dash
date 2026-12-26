@@ -18,7 +18,7 @@ const stateOf = (c: AiClient) => (c.revoked_at ? 'Revoked' : new Date(c.expires_
 function choices(d: HealthData, kind: SensitiveKind): { id: string; name: string }[] {
   const list = {
     genetic_variant: () => d.variants.map((v) => ({ id: v.id, name: [v.gene, v.rsid].filter(Boolean).join(' ') })),
-    biomarker: () => d.biomarkers.filter((b) => d.measurements.some((m) => m.biomarker_id === b.id)).map((b) => ({ id: b.id, name: b.name })),
+    biomarker: () => d.biomarkers.filter((b) => b.category.startsWith('wearable') || d.measurements.some((m) => m.biomarker_id === b.id)).map((b) => ({ id: b.id, name: b.name })),
     event: () => d.events.map((e) => ({ id: e.id, name: `${e.occurred_on} ${e.title}` })),
     note: () => d.notes.map((n) => ({ id: n.id, name: `${n.noted_on} ${n.body.slice(0, 60)}` })),
     supplement: () => [...new Map(d.interventions.filter((i) => i.catalog_id).map((i) => [i.catalog_id!, i.name]))].map(([id, name]) => ({ id, name })),
