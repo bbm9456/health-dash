@@ -14,6 +14,13 @@
           const t = localStorage.getItem('hd.theme');
           if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
         } catch {}
+        // The gym page is its own Home Screen app; see public/gym-sw.js.
+        if (/^\/gym\/?$/.test(location.pathname)) {
+          document.title = 'Gym';
+          document.querySelector('meta[name=viewport]').content += ', viewport-fit=cover';
+          for (const [rel, href] of [['manifest', '/gym.webmanifest'], ['apple-touch-icon', '/gym-icon-180.png']])
+            document.head.append(Object.assign(document.createElement('link'), { rel, href }));
+        }
       })();
     </script>
   </head>

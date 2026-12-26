@@ -6,6 +6,7 @@ import {
   CalendarRange,
   CircleHelp,
   Dna,
+  Dumbbell,
   LayoutGrid,
   LogOut,
   Menu,
@@ -48,21 +49,29 @@ import { AiAccessPage } from './pages/AiAccess'
 import { SleepPage } from './pages/Sleep'
 import { OuraCallbackPage } from './pages/OuraCallback'
 import { PrivacyPage } from './pages/Privacy'
+import { GymPage } from './pages/Gym'
+import { forgetGymUser, gymUser } from './lib/gymUser'
 
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined)
   const [needMfa, setNeedMfa] = useState(false)
+  const [offline, setOffline] = useState(false) // signed in before, but the login could not be renewed for lack of signal
   const checkMfa = async () => {
     const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
     setNeedMfa(!!data && data.nextLevel === 'aal2' && data.currentLevel !== 'aal2')
   }
   useEffect(() => {
-    void supabase.auth.getSession().then(({ data }) => { setSession(data.session); if (data.session) void checkMfa() })
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => { setSession(s); if (s) setTimeout(() => void checkMfa(), 0); else setNeedMfa(false) })
+    void supabase.auth.getSession().then(({ data, error }) => { setOffline(error?.name === 'AuthRetryableFetchError'); setSession(data.session); if (data.session) void checkMfa() })
+    const { data: sub } = supabase.auth.onAuthStateChange((e, s) => { if (e === 'SIGNED_OUT') forgetGymUser(); setSession(s); if (s) setTimeout(() => void checkMfa(), 0); else setNeedMfa(false) })
     return () => sub.subscription.unsubscribe()
   }, [])
   if (window.location.pathname === '/privacy') {
     return <BrowserRouter><PrivacyPage /></BrowserRouter>
+  }
+  // The gym page opens from what is saved on the phone, without waiting for the login check.
+  if (/^\/gym\/?$/.test(window.location.pathname) && !needMfa) {
+    const userId = session?.user.id ?? (session === undefined || offline ? gymUser() : null)
+    if (userId) return <GymPage key={userId} userId={userId} session={session ?? null} />
   }
   if (session === undefined) {
     return (
@@ -175,6 +184,8 @@ function Shell() {
         {nav('/', 'Overview', <LayoutGrid />)}
         {nav('/timeline', 'Timeline', <CalendarRange />)}
         {nav('/sleep', 'Sleep & recovery', <BedDouble />)}
+        {/* A plain link, because the gym page loads on its own, without the rest of the record. */}
+        <a href="/gym" className="nav"><Dumbbell /><span>Workouts</span></a>
         {nav('/biomarkers', 'Biomarkers', <TestTube2 />)}
         {nav('/body', 'Body scans', <ScanLine />)}
         {nav('/supplements', 'Supplements', <Pill />)}
