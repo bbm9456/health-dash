@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ShieldCheck } from 'lucide-react'
 import { BrandMark } from '../components/BrandMark'
-import { supabase } from '../lib/supabase'
+import { signOut, supabase } from '../lib/supabase'
 
 export function AuthPage() {
   const [mode, setMode] = useState<'in' | 'up'>('in')
@@ -82,7 +82,7 @@ export function MfaChallenge({ onDone }: { onDone: () => void }) {
           <button className="primary" style={{ width: '100%', padding: '10px 14px' }}>Verify</button>
         </form>
         {err && <div className="err">{err}</div>}
-        <p className="small" style={{ marginTop: 14, textAlign: 'center' }}><button type="button" className="link" onClick={() => supabase.auth.signOut()}>Sign out</button></p>
+        <p className="small" style={{ marginTop: 14, textAlign: 'center' }}><button type="button" className="link" onClick={() => signOut()}>Sign out</button></p>
       </div>
     </div>
   )

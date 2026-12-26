@@ -26,7 +26,7 @@ import {
 } from 'lucide-react'
 import { BrandMark } from './components/BrandMark'
 import { MarkerSearch, SearchButton } from './components/MarkerSearch'
-import { supabase } from './lib/supabase'
+import { signOut, supabase } from './lib/supabase'
 import { AppProvider, useApp } from './lib/app'
 import { ReviewProvider, useReview } from './lib/reviewContext'
 import { useTheme, type ThemeMode } from './lib/theme'
@@ -210,7 +210,7 @@ function Shell() {
               </button>
             ))}
           </div>
-          <button type="button" className="signout-btn" onClick={() => supabase.auth.signOut()}>
+          <button type="button" className="signout-btn" onClick={() => signOut()}>
             <LogOut size={15} />
             <span>Sign out</span>
           </button>

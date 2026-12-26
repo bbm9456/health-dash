@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { BrandMark } from '../components/BrandMark'
-import { supabase } from '../lib/supabase'
+import { signOut, supabase } from '../lib/supabase'
 import { useApp } from '../lib/app'
 
 export function Onboarding() {
@@ -47,7 +47,7 @@ export function Onboarding() {
           <button className="primary" disabled={busy} style={{ width: '100%', padding: '10px 14px', marginTop: 4 }}>Get started</button>
         </form>
         {err && <div className="err">{err}</div>}
-        <p className="small" style={{ marginTop: 14, textAlign: 'center' }}><button type="button" className="link" onClick={() => supabase.auth.signOut()}>Sign out</button></p>
+        <p className="small" style={{ marginTop: 14, textAlign: 'center' }}><button type="button" className="link" onClick={() => signOut()}>Sign out</button></p>
       </div>
     </div>
   )

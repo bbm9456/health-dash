@@ -76,6 +76,8 @@ function Gym({ userId, who, signedIn }: { userId: string; who: Who; signedIn: bo
   }, [store, signedIn])
 
   useEffect(() => {
+    // Ask the phone not to clear the login and unsent sets when it runs low on space.
+    void navigator.storage?.persist?.().catch(() => {})
     if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('/gym-sw.js', { scope: '/gym' }).catch(() => {})
   }, [])
 
@@ -287,7 +289,7 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
 /** iPhones only add a page to the Home Screen from Safari's own menu, so say where that is. */
 function InstallHint() {
   const show = /iPhone|iPad/.test(navigator.userAgent) && !window.matchMedia('(display-mode: standalone)').matches
-  return show ? <p className="gym-dim gym-hint">To open this like an app, tap Share in Safari, then Add to Home Screen. Sign in there before you go, and it also works with no signal.</p> : null
+  return show ? <p className="gym-dim gym-hint">To open this like an app, tap Share in Safari, then Add to Home Screen. Sign in there once and it keeps you signed in. It also works with no signal.</p> : null
 }
 
 /* ---------- one workout ---------- */
