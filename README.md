@@ -52,7 +52,7 @@ app's AI access page (`/ai`) as `Authorization: Bearer <key>` or `x-api-key`. Th
 has read, marks items sensitive, and downloads the health summary as Markdown or JSON.
 
 - The function connects as the `ai_reader` database login, which can only select. The row level security policies in migration
-  `0006_ai_access.sql` decide what a key sees: which people, which areas, and whether items in `sensitive_items` are included.
+  `0006_ai_access.sql` (and `0014_ai_wearables.sql` for wearables) decide what a key sees: which people, which areas, and whether items in `sensitive_items` are included.
 - Its only write is one `ai_access_log` line per tool call (never the key or the answer), and the key's last use. If that
   fails, no answer is sent.
 - `ai_clients` holds a SHA-256 hash of each key, never the key. Keys expire (180 days by default) and allow 120 calls a minute.
@@ -64,7 +64,8 @@ has read, marks items sensitive, and downloads the health summary as Markdown or
 
 Oura data lives in its own daily-data layer (`oura_connections`, `wearable_records`, `wearable_daily`) plus server-only
 tables in the `private` schema (`private.oura_tokens`, `private.oura_oauth_states`, `private.oura_events`,
-`private.oura_webhook_subscriptions`). Wearable data is kept out of `measurements` and is not readable by `ai_reader` keys.
+`private.oura_webhook_subscriptions`). Wearable data is kept out of `measurements`. AI keys that have the
+`wearables` area can read `wearable_daily` through the `get_wearable_readings` tool; the other Oura tables stay closed to them.
 
 ### Oura Developer Portal URLs
 - **Redirect URIs**: `https://health-dash-azure.vercel.app/oura/callback` (and `http://localhost:5173/oura/callback` for local dev)

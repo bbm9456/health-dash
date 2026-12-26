@@ -1,11 +1,11 @@
 // Read-only MCP server for AI tools. Every caller needs a key made on the app's AI access page.
 // It reads through the ai_reader database login, which can only select, and the database decides what each key may see
-// (migration 0006). The one thing written is a line in ai_access_log for each call; no answer is sent without it.
+// (migrations 0006 and 0014). The one thing written is a line in ai_access_log for each call; no answer is sent without it.
 import { createMcpHandler, McpServer } from 'npm:@modelcontextprotocol/server@^2.0.0'
 import postgres from 'npm:postgres@3'
 import { z } from 'npm:zod@^4.3.6'
 import {
-  AREAS, bodyScans, eventDetail, eventOut, findMarkers, HOW_TO_READ, interventions, markerHistory, markers, search, summarize, toMarkdown, variantOut,
+  AREAS, bodyScans, eventDetail, eventOut, findMarkers, HOW_TO_READ, interventions, markerHistory, markers, search, summarize, toMarkdown, variantOut, wearables,
   type Area, type HealthData,
 } from '../../../src/lib/health.ts'
 
@@ -41,18 +41,24 @@ class UserError extends Error {}
 
 const TABLES = { measurements: 'measurements', targets: 'targets', events: 'events', regions: 'dexa_regions', interventions: 'interventions', variants: 'genetic_variants', notes: 'notes' } as const
 type Part = keyof typeof TABLES
+interface Days { from: string; to?: string }
 
-async function load(tx: postgres.TransactionSql, session: Session, personId: string | undefined, parts: Part[]) {
+async function load(tx: postgres.TransactionSql, session: Session, personId: string | undefined, parts: Part[], days?: Days) {
   const [{ people }] = await tx<{ people: PersonRow[] }[]>`select private.ai_people() people`
   const person = personId ? people.find((p) => p.person_id === personId) : people.length === 1 ? people[0] : undefined
   if (!person) throw new UserError(personId ? 'This key does not cover that person_id. Call list_people.' : people.length ? 'This key covers more than one person. Pass a person_id from list_people.' : 'This key covers no one.')
   const data: HealthData = {
     age: person.age, sex: person.sex, withheld: person.items_withheld, notShared: (Object.keys(AREAS) as Area[]).filter((a) => !session.categories.includes(a)),
-    biomarkers: [], conversions: [], measurements: [], targets: [], events: [], regions: [], interventions: [], variants: [], notes: [], practitioners: [], facilities: [],
+    biomarkers: [], conversions: [], measurements: [], targets: [], events: [], regions: [], interventions: [], variants: [], notes: [], wearables: [], practitioners: [], facilities: [],
   }
   for (const part of parts) {
     const [{ rows }] = await tx`select coalesce(jsonb_agg(to_jsonb(t)), '[]') rows from public.${tx(TABLES[part])} t where person_id = ${person.person_id}`
     Object.assign(data, { [part]: rows })
+  }
+  if (days) {
+    const [{ rows }] = await tx`select coalesce(jsonb_agg(jsonb_build_object('day', w.day, 'biomarker_id', w.biomarker_id, 'source', w.source, 'value', w.value, 'value_text', w.value_text, 'unit', w.unit)), '[]') rows
+      from public.wearable_daily w where w.person_id = ${person.person_id} and w.day >= ${days.from}::date and w.day <= ${days.to ?? '9999-12-31'}::date`
+    data.wearables = rows
   }
   const [shared] = await tx`select
     (select coalesce(jsonb_agg(to_jsonb(b) order by b.sort_order, b.name), '[]') from public.biomarkers b) biomarkers,
@@ -78,14 +84,14 @@ function buildServer(hash: string, session: Session) {
 
   type Args = Record<string, unknown> & { person_id?: string }
   /** `run` returns the answer and how many records it holds. */
-  function tool<S extends z.ZodObject>(name: string, title: string, description: string, inputSchema: S, parts: Part[], needs: Area | null, run: (d: HealthData, a: z.infer<S>) => [unknown, number]) {
+  function tool<S extends z.ZodObject>(name: string, title: string, description: string, inputSchema: S, parts: Part[], needs: Area | null, run: (d: HealthData, a: z.infer<S>) => [unknown, number], days?: (a: z.infer<S>) => Days) {
     server.registerTool(name, { title, description, inputSchema: inputSchema as z.ZodObject, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }, async (input) => {
       const args = input as z.infer<S>
       const { person_id, ...request } = args as Args
       const log = (person: string | null, rows: number | null, ok: boolean) =>
         asKey(hash, 'read write', (tx) => tx`select private.ai_log(${name}, ${person}, ${tx.json(request as postgres.JSONValue)}, ${rows}, ${ok})`)
       try {
-        const { person, data } = await asKey(hash, 'read only', (tx) => load(tx, session, person_id, parts))
+        const { person, data } = await asKey(hash, 'read only', (tx) => load(tx, session, person_id, parts, days?.(args)))
         if (needs && data.notShared.includes(needs)) throw new UserError(`${AREAS[needs]} are not shared with this key.`)
         const [answer, rows] = run(data, args)
         await log(person.person_id, rows, true)
@@ -166,6 +172,18 @@ function buildServer(hash: string, session: Session) {
       const scans = bodyScans(d, a.region).filter((s) => (!a.from || s.date >= a.from) && (!a.to || s.date <= a.to))
       return [{ scans }, scans.length]
     })
+
+  const monthAgo = () => new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)
+  tool('get_wearable_readings', 'Wearable readings', 'Daily readings from a wearable such as an Oura ring: HRV, sleep, heart rate, readiness, temperature, SpO2, stress, steps, activity and more. Gives the average, low, high and number of readings for the dates asked for, and each day when metrics are named. Leave metrics out to see everything recorded. A night is dated by the day it ended.',
+    z.object({
+      person_id: personArg, metrics: z.array(z.string().trim().min(1).max(100)).min(1).max(40).optional().describe('Names or parts of names, such as "HRV", "deep sleep" or "steps"'),
+      from: dateArg.optional().describe('First day. The last 30 days when left out.'), to: dateArg.optional().describe('Last day, included'),
+      group_by: z.enum(['week', 'month']).optional().describe('Also give averages by week (starting Monday) or by month'),
+      daily: z.boolean().optional().describe('List every day. On when metrics are named, off otherwise.'),
+    }).refine((a) => !a.to || (a.from ?? monthAgo()) <= a.to, 'from must not be after to. Give from when to is over 30 days ago.'), [], 'wearables', (d, a) => {
+      const w = wearables(d, { from: a.from ?? monthAgo(), to: a.to, metrics: a.metrics, group_by: a.group_by, daily: a.daily ?? !!a.metrics })
+      return [w, w.metrics.reduce((n, m) => n + m.readings, 0)]
+    }, (a) => ({ from: a.from ?? monthAgo(), to: a.to }))
 
   tool('get_genetic_findings', 'DNA findings', 'Recorded DNA findings, optionally for certain genes or rsIDs. This is a short list of notable findings, not a full genome.',
     z.object({ person_id: personArg, genes_or_rsids: z.array(z.string().max(50)).optional() }), ['variants'], 'genetics', (d, a) => {
