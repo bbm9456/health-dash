@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -39,6 +39,7 @@ import {
   type SignificanceTier,
 } from '../lib/genetics'
 import { compareFindings, splitNote } from '../lib/geneticConflicts'
+import { conditionsIn, findingMatcher, IMPACT_SECTIONS, impactOf, searchableFinding, type ImpactLevel } from '../lib/geneticImpact'
 import { doseText, isOngoing } from '../lib/interventions'
 import { latestRows, needsAttention, type Row } from '../lib/series'
 import type { Biomarker, Intervention, Measurement, Target, Variant } from '../lib/types'
@@ -46,7 +47,7 @@ import { Modal } from '../components/Modal'
 import { CardSkeleton } from '../components/Skeleton'
 import { statusColor } from '../components/StatusBadge'
 
-type GroupMode = 'domain' | 'source' | 'significance' | 'alpha'
+type GroupMode = 'impact' | 'domain' | 'source' | 'significance' | 'alpha'
 type TierFilter = 'all' | SignificanceTier
 
 const DOMAIN_ICON: Record<GeneticDomainKey, ReactNode> = {
@@ -57,6 +58,14 @@ const DOMAIN_ICON: Record<GeneticDomainKey, ReactNode> = {
   hereditary: <ShieldAlert size={15} />,
   longevity: <Brain size={15} />,
   other: <Dna size={15} />,
+}
+
+const IMPACT_ICON: Record<ImpactLevel, ReactNode> = {
+  high: <AlertTriangle size={15} />,
+  medium: <ShieldAlert size={15} />,
+  low: <Dna size={15} />,
+  unclear: <Search size={15} />,
+  fine: <CheckCircle2 size={15} />,
 }
 
 const TIER_SECTIONS: { key: SignificanceTier; title: string; blurb: string }[] = [
@@ -75,9 +84,11 @@ export function GeneticsPage() {
   const [loaded, setLoaded] = useState(false)
   const [edit, setEdit] = useState<{ variant: Variant | null; preset?: GeneticPreset } | null>(null)
   const [q, setQ] = useState('')
-  const [groupBy, setGroupBy] = useState<GroupMode>('domain')
+  const [groupBy, setGroupBy] = useState<GroupMode>('impact')
   const [tierFilter, setTierFilter] = useState<TierFilter>('all')
   const [sourceFilter, setSourceFilter] = useState('')
+  const [allConditions, setAllConditions] = useState(false)
+  const [allChecks, setAllChecks] = useState(false)
 
   const load = useCallback(async () => {
     if (!person) return
@@ -120,27 +131,35 @@ export function GeneticsPage() {
     return { total: rows.length, risk, carrier, typical }
   }, [rows])
 
+  const impact = useMemo(() => new Map(rows.map((r) => [r.id, impactOf(r, person?.sex)])), [rows, person])
+  const findings = useMemo(() => rows.map(searchableFinding), [rows])
+  const conditions = useMemo(() => conditionsIn(findings, impact), [findings, impact])
+  const query = useDeferredValue(q)
+
   const filtered = useMemo(() => {
-    const query = q.trim().toLowerCase()
-    return rows.filter((r) => {
+    const matches = findingMatcher(query)
+    return findings.filter((f) => {
+      const r = f.v
       if (tierFilter !== 'all' && classifySignificance(r.significance).tier !== tierFilter) return false
       if (sourceFilter && (r.source?.trim() ?? '') !== sourceFilter) return false
-      if (query) {
-        const hay = `${r.gene ?? ''} ${r.rsid ?? ''} ${r.genotype ?? ''} ${r.significance ?? ''} ${r.interpretation ?? ''} ${r.source ?? ''}`.toLowerCase()
-        if (!hay.includes(query)) return false
-      }
-      return true
-    })
-  }, [rows, q, tierFilter, sourceFilter])
+      return matches(f)
+    }).map((f) => f.v)
+  }, [findings, query, tierFilter, sourceFilter])
 
-  const sortPriority = (list: Variant[]) =>
+  const sortPriority = useCallback((list: Variant[]) =>
     [...list].sort((a, b) =>
-      classifySignificance(a.significance).rank - classifySignificance(b.significance).rank
+      (impact.get(b.id)?.score ?? 0) - (impact.get(a.id)?.score ?? 0)
+      || classifySignificance(a.significance).rank - classifySignificance(b.significance).rank
       || (a.gene ?? '').localeCompare(b.gene ?? '')
       || (a.rsid ?? '').localeCompare(b.rsid ?? ''),
-    )
+    ), [impact])
 
   const groups = useMemo(() => {
+    if (groupBy === 'impact') {
+      return IMPACT_SECTIONS
+        .map((sec) => ({ ...sec, icon: IMPACT_ICON[sec.key], items: sortPriority(filtered.filter((r) => impact.get(r.id)?.level === sec.key)) }))
+        .filter((g) => g.items.length > 0)
+    }
     if (groupBy === 'alpha') {
       const sorted = [...filtered].sort((a, b) => (a.gene ?? '').localeCompare(b.gene ?? '') || (a.rsid ?? '').localeCompare(b.rsid ?? ''))
       return sorted.length ? [{ key: 'all', title: 'All findings (A–Z)', blurb: '', icon: <Dna size={15} />, items: sorted }] : []
@@ -176,7 +195,7 @@ export function GeneticsPage() {
         items: sortPriority(filtered.filter((r) => domainOf(r) === d.key)),
       }))
       .filter((g) => g.items.length > 0)
-  }, [filtered, groupBy])
+  }, [filtered, groupBy, impact, sortPriority])
 
   if (!person) return null
 
@@ -295,7 +314,7 @@ export function GeneticsPage() {
                 <span className="xs muted">For discussion with your clinician — not medical advice</span>
               </div>
               <div className="gap-list">
-                {gaps.map((g) => (
+                {(allChecks ? gaps : gaps.slice(0, 3)).map((g) => (
                   <div className="gap-item" key={g.key}>
                     <div className="row" style={{ gap: 10 }}>
                       <span
@@ -321,16 +340,22 @@ export function GeneticsPage() {
                   </div>
                 ))}
               </div>
+              {gaps.length > 3 && (
+                <button type="button" className="link small" style={{ marginTop: 10 }} onClick={() => setAllChecks((x) => !x)}>
+                  {allChecks ? 'Show fewer' : `Show all ${gaps.length} checks`}
+                </button>
+              )}
             </div>
           )}
 
           <div className="toolbar">
-            <div className="input-icon" style={{ flex: '1 1 220px', maxWidth: 300 }}>
+            <div className="input-icon" style={{ flex: '1 1 260px', maxWidth: 380 }}>
               <Search aria-hidden="true" />
-              <input placeholder="Search gene, rsID, meaning…" value={q} onChange={(e) => setQ(e.target.value)} />
+              <input type="search" aria-label="Search genetic findings" placeholder="Search a condition, gene or keyword…" value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
 
             <div className="row" style={{ gap: 6 }}>
+              <button type="button" className={`chip ${groupBy === 'impact' ? 'on' : ''}`} onClick={() => setGroupBy('impact')}>Most impactful</button>
               <button type="button" className={`chip ${groupBy === 'domain' ? 'on' : ''}`} onClick={() => setGroupBy('domain')}>By health area</button>
               <button type="button" className={`chip ${groupBy === 'source' ? 'on' : ''}`} onClick={() => setGroupBy('source')}>By source</button>
               <button type="button" className={`chip ${groupBy === 'significance' ? 'on' : ''}`} onClick={() => setGroupBy('significance')}>By significance</button>
@@ -344,6 +369,27 @@ export function GeneticsPage() {
               </select>
             )}
           </div>
+
+          {conditions.length > 0 && (
+            <div className="row" style={{ gap: 6, marginBottom: 14 }}>
+              <span className="xs muted">Conditions:</span>
+              {(allConditions ? conditions : conditions.slice(0, 8)).map((c) => (
+                <button key={c.label} type="button" className={`chip ${q === c.label ? 'on' : ''}`} aria-pressed={q === c.label} onClick={() => setQ(q === c.label ? '' : c.label)}>
+                  {c.label} <span className="num">({c.count})</span>
+                </button>
+              ))}
+              {conditions.length > 8 && (
+                <button type="button" className="link small" onClick={() => setAllConditions((x) => !x)}>{allConditions ? 'Show fewer' : `${conditions.length - 8} more`}</button>
+              )}
+            </div>
+          )}
+
+          {(query.trim() || groupBy === 'impact') && (
+            <p className="xs muted" style={{ marginBottom: 14 }} aria-live="polite">
+              {query.trim() && <>{filtered.length} {filtered.length === 1 ? 'finding matches' : 'findings match'} “{query.trim()}”. </>}
+              {groupBy === 'impact' && 'The order is an estimate from each finding\'s own wording: how serious the condition is, how big the effect is and how strong the evidence looks. It is not a medical risk score.'}
+            </p>
+          )}
 
           {groupBy === 'source' && groups.length > 1 && (
             <div className="row" style={{ gap: 6, marginBottom: 18 }}>
@@ -426,6 +472,7 @@ export function GeneticsPage() {
                       key={r.id}
                       v={r}
                       conflict={conflictIds.has(r.id)}
+                      highImpact={groupBy !== 'impact' && impact.get(r.id)?.level === 'high'}
                       related={relatedSlugsOf(r).map((slug) => ({
                         b: biomarkerBySlug.get(slug),
                         row: labBySlug.get(slug),
@@ -454,9 +501,10 @@ export function GeneticsPage() {
   )
 }
 
-function VariantCard({ v, conflict, related, matchedStack, onEdit }: {
+function VariantCard({ v, conflict, highImpact, related, matchedStack, onEdit }: {
   v: Variant
   conflict: boolean
+  highImpact: boolean
   related: { b: Biomarker; row: Row | undefined }[]
   matchedStack: InterventionMatch[]
   onEdit: () => void
@@ -478,6 +526,7 @@ function VariantCard({ v, conflict, related, matchedStack, onEdit }: {
           <span className="variant-gene">{v.gene || 'Unnamed gene'}</span>
           {v.genotype && <span className="badge badge-accent num" style={{ fontWeight: 600 }}>{v.genotype}</span>}
           {v.significance && <span className={`badge ${sig.badgeClass}`}>{v.significance}</span>}
+          {highImpact && <span className="badge badge-critical">High impact</span>}
           {conflict && <span className="badge badge-moderate" title="Another finding disagrees. See By source.">Conflict</span>}
           {v.rsid && (
             snpUrl ? (
