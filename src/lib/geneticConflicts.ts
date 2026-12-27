@@ -3,8 +3,11 @@ import type { Variant } from './types'
 
 export interface FindingConflict {
   key: string
-  /** genotype: two entries read the same marker differently. meaning: entries for one gene point different ways. */
-  kind: 'genotype' | 'meaning'
+  /**
+   * genotype: two entries read the same marker differently. meaning: entries for one gene point different ways.
+   * noted: someone wrote the conflict down on the finding itself.
+   */
+  kind: 'genotype' | 'meaning' | 'noted'
   title: string
   detail: string
   ids: string[]
@@ -20,6 +23,19 @@ const PAIR: Record<string, string> = { A: 'T', T: 'A', C: 'G', G: 'C' }
 /** rs429358 and rs7412 letters behind each APOE type. */
 const APOE_TYPE: Record<string, [string, string]> = { e2: ['T', 'T'], e3: ['T', 'C'], e4: ['C', 'C'] }
 const GENE_ALIAS: Record<string, string> = { BCO1: 'BCMO1' }
+
+/**
+ * Splits off a hand-written conflict note. It is the first line of the interpretation, starting with "CONFLICT:",
+ * or the first sentence when everything is on one line.
+ */
+export function splitNote(interpretation: string | null): { note: string | null; text: string } {
+  const full = (interpretation ?? '').trim()
+  const m = full.match(/^CONFLICT:\s*([\s\S]*)$/)
+  if (!m) return { note: null, text: full }
+  const [, note, text] = m[1].match(m[1].includes('\n') ? /^([^\n]*)\n([\s\S]*)$/ : /^(.*?[.!?])\s+(?=[A-Z])(.*)$/) ?? [null, m[1], '']
+  return { note: note.trim(), text: text.trim() }
+}
+const textOf = (v: Variant) => splitNote(v.interpretation).text
 
 const markersOf = (v: Variant) => (v.rsid ?? '').split(',').map((s) => s.trim().match(/\b(rs|i)\d+\b/i)?.[0].toLowerCase() ?? '')
 const sorted = (letters: string[]) => [...letters].sort().join('')
@@ -53,9 +69,9 @@ const FILLER = new Set(('about after also associated average better copy copies 
   + 'increased less level levels lower marker more much normal possible possibly reduced report response risk separately slight slightly than that their this '
   + 'typical variant when with wording checked').split(' '))
 const topicOf = (v: Variant) =>
-  new Set((v.interpretation ?? '').toLowerCase().split(/[^a-z0-9-]+/).filter((w) => w.length > 3 && !FILLER.has(w)))
+  new Set(textOf(v).toLowerCase().split(/[^a-z0-9-]+/).filter((w) => w.length > 3 && !FILLER.has(w)))
 
-const saysNormal = (v: Variant) => /^(no|normal|typical)\b/i.test((v.interpretation ?? '').trim())
+const saysNormal = (v: Variant) => /^(no|normal|typical)\b/i.test(textOf(v))
 
 /** Entries for one gene where one says normal and another doesn't, about the same thing. */
 function disagree(a: Variant, b: Variant): boolean {
@@ -68,12 +84,17 @@ function disagree(a: Variant, b: Variant): boolean {
   return shared.length >= (markersOf(other).some((m) => markers.includes(m)) ? 1 : 2)
 }
 
-const label = (v: Variant) => `${v.rsid ?? v.gene ?? 'Variant'}: ${(v.interpretation ?? v.significance ?? '').split(/(?<=\.)\s/)[0].replace(/\.$/, '')}`
+const label = (v: Variant) => `${v.rsid ?? v.gene ?? 'Variant'}: ${(textOf(v) || v.significance || '').split(/(?<=\.)\s/)[0].replace(/\.$/, '')}`
 
 export function compareFindings(variants: Variant[]): FindingComparison {
   const conflicts: FindingConflict[] = []
   const readings = new Map<string, { v: Variant; g: string }[]>()
   for (const v of variants) for (const [m, g] of genotypesOf(v)) readings.set(m, [...(readings.get(m) ?? []), { v, g }])
+
+  for (const v of variants) {
+    const { note } = splitNote(v.interpretation)
+    if (note) conflicts.push({ key: `noted:${v.id}`, kind: 'noted', title: [v.gene, v.rsid].filter(Boolean).join(' '), detail: `${note} (${v.source ?? 'no source'})`, ids: [v.id] })
+  }
 
   let sharedMarkers = 0
   for (const [marker, list] of readings) {

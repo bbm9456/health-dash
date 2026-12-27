@@ -38,7 +38,7 @@ import {
   type InterventionMatch,
   type SignificanceTier,
 } from '../lib/genetics'
-import { compareFindings } from '../lib/geneticConflicts'
+import { compareFindings, splitNote } from '../lib/geneticConflicts'
 import { doseText, isOngoing } from '../lib/interventions'
 import { latestRows, needsAttention, type Row } from '../lib/series'
 import type { Biomarker, Intervention, Measurement, Target, Variant } from '../lib/types'
@@ -373,7 +373,7 @@ export function GeneticsPage() {
                     <div className="gap-item" key={c.key}>
                       <div className="row" style={{ gap: 10 }}>
                         <span className={`badge ${c.kind === 'genotype' ? 'badge-critical' : 'badge-moderate'}`}>
-                          {c.kind === 'genotype' ? 'Different reading' : 'Mixed meaning'}
+                          {c.kind === 'genotype' ? 'Different reading' : c.kind === 'meaning' ? 'Mixed meaning' : 'Noted conflict'}
                         </span>
                         <div>
                           <div className="small" style={{ fontWeight: 600 }}>{c.title}</div>
@@ -463,6 +463,7 @@ function VariantCard({ v, conflict, related, matchedStack, onEdit }: {
 }) {
   const sig = classifySignificance(v.significance)
   const snpUrl = dbsnpUrl(v.rsid)
+  const { note, text } = splitNote(v.interpretation)
 
   return (
     <div
@@ -501,7 +502,8 @@ function VariantCard({ v, conflict, related, matchedStack, onEdit }: {
         </span>
       </div>
 
-      {v.interpretation && <div className="variant-body pre">{v.interpretation}</div>}
+      {note && <div className="variant-body pre"><b>Conflict:</b> {note}</div>}
+      {text && <div className="variant-body pre">{text}</div>}
 
       {(related.length > 0 || matchedStack.length > 0 || v.source) && (
         <div className="variant-links">
