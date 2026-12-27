@@ -221,6 +221,8 @@ export function classifySignificance(sig: string | null | undefined): Significan
   if (/\b(carrier|heterozygous|pharmacogen|drug|metabolizer|intermediate|response|sensitiv|vus|uncertain|moderate)\b/.test(s)) {
     return { tier: 'carrier', rank: 2, badgeClass: 'badge-moderate', tierLabel: 'Carrier / Drug response' }
   }
+  // Reports use this for anything worth a look, so list it above typical results.
+  if (/\bnoteworthy\b/.test(s)) return { tier: 'other', rank: 2.5, badgeClass: '', tierLabel: 'Noteworthy' }
   return { tier: 'other', rank: 4, badgeClass: '', tierLabel: 'Other' }
 }
 

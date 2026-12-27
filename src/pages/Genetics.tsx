@@ -38,6 +38,7 @@ import {
   type InterventionMatch,
   type SignificanceTier,
 } from '../lib/genetics'
+import { compareFindings } from '../lib/geneticConflicts'
 import { doseText, isOngoing } from '../lib/interventions'
 import { latestRows, needsAttention, type Row } from '../lib/series'
 import type { Biomarker, Intervention, Measurement, Target, Variant } from '../lib/types'
@@ -45,7 +46,7 @@ import { Modal } from '../components/Modal'
 import { CardSkeleton } from '../components/Skeleton'
 import { statusColor } from '../components/StatusBadge'
 
-type GroupMode = 'domain' | 'significance' | 'alpha'
+type GroupMode = 'domain' | 'source' | 'significance' | 'alpha'
 type TierFilter = 'all' | SignificanceTier
 
 const DOMAIN_ICON: Record<GeneticDomainKey, ReactNode> = {
@@ -100,6 +101,9 @@ export function GeneticsPage() {
   const ongoing = useMemo(() => interventions.filter(isOngoing), [interventions])
   const gaps = useMemo(() => computeGeneticGaps(rows, labRows, biomarkers, ongoing, today()), [rows, labRows, biomarkers, ongoing])
 
+  const comparison = useMemo(() => compareFindings(rows), [rows])
+  const conflictIds = useMemo(() => new Set(comparison.conflicts.flatMap((c) => c.ids)), [comparison])
+
   const sources = useMemo(
     () => [...new Set(rows.map((r) => r.source?.trim()).filter((x): x is string => !!x))].sort((a, b) => a.localeCompare(b)),
     [rows],
@@ -140,6 +144,17 @@ export function GeneticsPage() {
     if (groupBy === 'alpha') {
       const sorted = [...filtered].sort((a, b) => (a.gene ?? '').localeCompare(b.gene ?? '') || (a.rsid ?? '').localeCompare(b.rsid ?? ''))
       return sorted.length ? [{ key: 'all', title: 'All findings (A–Z)', blurb: '', icon: <Dna size={15} />, items: sorted }] : []
+    }
+    if (groupBy === 'source') {
+      return [...new Set(filtered.map((r) => r.source?.trim() || ''))]
+        .sort((a, b) => Number(!a) - Number(!b) || a.localeCompare(b))
+        .map((src) => ({
+          key: src || 'none',
+          title: src || 'No source recorded',
+          blurb: '',
+          icon: <Layers size={15} />,
+          items: sortPriority(filtered.filter((r) => (r.source?.trim() || '') === src)),
+        }))
     }
     if (groupBy === 'significance') {
       return TIER_SECTIONS
@@ -317,17 +332,60 @@ export function GeneticsPage() {
 
             <div className="row" style={{ gap: 6 }}>
               <button type="button" className={`chip ${groupBy === 'domain' ? 'on' : ''}`} onClick={() => setGroupBy('domain')}>By health area</button>
+              <button type="button" className={`chip ${groupBy === 'source' ? 'on' : ''}`} onClick={() => setGroupBy('source')}>By source</button>
               <button type="button" className={`chip ${groupBy === 'significance' ? 'on' : ''}`} onClick={() => setGroupBy('significance')}>By significance</button>
               <button type="button" className={`chip ${groupBy === 'alpha' ? 'on' : ''}`} onClick={() => setGroupBy('alpha')}>All A–Z</button>
             </div>
 
             {sources.length > 1 && (
-              <select aria-label="Filter by source" style={{ width: 'auto', marginLeft: 'auto' }} value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+              <select aria-label="Filter by source" style={{ width: 'auto', maxWidth: '100%', marginLeft: 'auto' }} value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
                 <option value="">All sources ({sources.length})</option>
                 {sources.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             )}
           </div>
+
+          {groupBy === 'source' && groups.length > 1 && (
+            <div className="row" style={{ gap: 6, marginBottom: 18 }}>
+              <span className="xs muted">Jump to:</span>
+              {groups.map((g, i) => (
+                <button key={g.key} type="button" className="chip" onClick={() => document.getElementById(`source-${i}`)?.scrollIntoView({ behavior: 'smooth' })}>
+                  {g.title} <span className="num">({g.items.length})</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {groupBy === 'source' && (sources.length > 1 || comparison.conflicts.length > 0) && (
+            <div className="card">
+              <div className="row" style={{ gap: 8, marginBottom: comparison.conflicts.length ? 12 : 0 }}>
+                <h2 style={{ margin: 0 }}>Conflicts</h2>
+                <span className="badge badge-accent num">{comparison.conflicts.length}</span>
+                {comparison.sharedMarkers > 0 && !comparison.conflicts.some((c) => c.kind === 'genotype') && (
+                  <span className="xs muted">
+                    {comparison.sharedMarkers === 1 ? 'The 1 marker' : `All ${comparison.sharedMarkers} markers`} found in more than one source {comparison.sharedMarkers === 1 ? 'has' : 'have'} matching DNA letters.
+                  </span>
+                )}
+              </div>
+              {comparison.conflicts.length > 0 && (
+                <div className="gap-list">
+                  {comparison.conflicts.map((c) => (
+                    <div className="gap-item" key={c.key}>
+                      <div className="row" style={{ gap: 10 }}>
+                        <span className={`badge ${c.kind === 'genotype' ? 'badge-critical' : 'badge-moderate'}`}>
+                          {c.kind === 'genotype' ? 'Different reading' : 'Mixed meaning'}
+                        </span>
+                        <div>
+                          <div className="small" style={{ fontWeight: 600 }}>{c.title}</div>
+                          <div className="xs muted">{c.detail}</div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {groups.length === 0 ? (
             <div className="card muted">
@@ -335,8 +393,8 @@ export function GeneticsPage() {
               <button type="button" className="link" onClick={() => { setQ(''); setTierFilter('all'); setSourceFilter('') }}>Clear filters</button>
             </div>
           ) : (
-            groups.map((g) => (
-              <section className="card" key={g.key}>
+            groups.map((g, i) => (
+              <section className="card" key={g.key} id={`source-${i}`} style={{ scrollMarginTop: 72 }}>
                 <div className="row between" style={{ marginBottom: 14 }}>
                   <div className="row" style={{ gap: 9 }}>
                     <span
@@ -367,6 +425,7 @@ export function GeneticsPage() {
                     <VariantCard
                       key={r.id}
                       v={r}
+                      conflict={conflictIds.has(r.id)}
                       related={relatedSlugsOf(r).map((slug) => ({
                         b: biomarkerBySlug.get(slug),
                         row: labBySlug.get(slug),
@@ -395,8 +454,9 @@ export function GeneticsPage() {
   )
 }
 
-function VariantCard({ v, related, matchedStack, onEdit }: {
+function VariantCard({ v, conflict, related, matchedStack, onEdit }: {
   v: Variant
+  conflict: boolean
   related: { b: Biomarker; row: Row | undefined }[]
   matchedStack: InterventionMatch[]
   onEdit: () => void
@@ -417,6 +477,7 @@ function VariantCard({ v, related, matchedStack, onEdit }: {
           <span className="variant-gene">{v.gene || 'Unnamed gene'}</span>
           {v.genotype && <span className="badge badge-accent num" style={{ fontWeight: 600 }}>{v.genotype}</span>}
           {v.significance && <span className={`badge ${sig.badgeClass}`}>{v.significance}</span>}
+          {conflict && <span className="badge badge-moderate" title="Another finding disagrees. See By source.">Conflict</span>}
           {v.rsid && (
             snpUrl ? (
               <a
