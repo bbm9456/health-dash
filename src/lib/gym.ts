@@ -21,6 +21,8 @@ export interface WorkoutRow {
   started_at: string; finished_at: string | null; workout_sets: SetRow[]
 }
 
+export const WORKOUT_COLUMNS = 'id, plan_id, name, performed_on, started_at, finished_at, workout_sets(exercise_id, exercise_no, set_no, part_no, weight_lb, reps, completed_at)'
+
 export const setVolume = (s: GymSet) => s.parts.reduce((a, [w, r]) => a + w * r, 0)
 export const doneVolume = (l: Lift | undefined) => (l?.sets ?? []).reduce((a, s) => a + (s.done ? setVolume(s) : 0), 0)
 export const plannedVolume = (l: Lift) => l.sets.reduce((a, s) => a + setVolume(s), 0)
@@ -59,6 +61,26 @@ export function lastTime(all: Workout[], exerciseId: string, before: Pick<Workou
 export const startingSets = (last: { lift: Lift } | null): GymSet[] => last
   ? last.lift.sets.map((s) => ({ parts: s.parts.map(([w, r]): Part => [w, r]), done: false, at: null }))
   : [1, 2, 3].map(() => ({ parts: [[45, 10]], done: false, at: null }))
+
+const lastSetAt = (w: Workout) => w.lifts.flatMap((l) => l.sets.flatMap((s) => s.done && s.at ? [s.at] : []))
+  .reduce<string | null>((a, b) => a && +new Date(a) >= +new Date(b) ? a : b, null)
+/** When a workout was completed: when Finish was tapped or, if it never was, when the last set was done. */
+export const completedAt = (w: Workout) => w.finishedAt ?? lastSetAt(w)
+/** The time of day, such as 6:12 PM, where the person is now. */
+export const fmtTime = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+
+/**
+ * The workout with only its completed sets, logged on the day and time it was completed. One left open and finished on a later
+ * day is logged at its last set, not at the late tap. One already finished keeps its time. Null when no set was done.
+ */
+export function finished(w: Workout, now: Date): Workout | null {
+  const lifts = w.lifts.map((l) => ({ ...l, sets: l.sets.filter((s) => s.done) })).filter((l) => l.sets.length)
+  if (!lifts.length) return null
+  if (w.finishedAt) return { ...w, lifts }
+  const last = lastSetAt(w)
+  const at = last && isoDay(new Date(last)) < isoDay(now) ? new Date(last) : now
+  return { ...w, lifts, finishedAt: at.toISOString(), day: isoDay(at) }
+}
 
 const pad = (n: number) => String(n).padStart(2, '0')
 export const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`

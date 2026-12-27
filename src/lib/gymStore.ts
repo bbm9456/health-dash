@@ -1,5 +1,5 @@
 import { supabase } from './supabase'
-import { fromRow, isoDay, toRows, type Exercise, type Plan, type Workout, type WorkoutRow } from './gym'
+import { fromRow, isoDay, toRows, WORKOUT_COLUMNS, type Exercise, type Plan, type Workout, type WorkoutRow } from './gym'
 
 /** Everything the gym app shows, kept on the phone so it works with no signal. `unsent` lists what the server hasn't got yet. */
 export interface GymData {
@@ -147,7 +147,7 @@ export class GymStore {
     const [ex, pl, wo] = await Promise.all([
       ok(supabase.from('exercises').select('id, name, weight_step').eq('person_id', this.personId)),
       ok(supabase.from('workout_plans').select('id, name, exercise_ids, archived').eq('person_id', this.personId).order('created_at')),
-      ok(supabase.from('workouts').select('id, plan_id, name, performed_on, started_at, finished_at, workout_sets(exercise_id, exercise_no, set_no, part_no, weight_lb, reps, completed_at)')
+      ok(supabase.from('workouts').select(WORKOUT_COLUMNS)
         .eq('person_id', this.personId).order('performed_on', { ascending: false }).order('started_at', { ascending: false }).limit(HISTORY)),
     ])
     const d = this.snap.data

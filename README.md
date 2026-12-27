@@ -55,6 +55,10 @@ loads without the rest of the record.
 - Targets run by the week, Monday to Sunday, for each lift and for all lifts together. The target is the last full week's total: the
   last week that matched or beat its own target, so a light week doesn't lower it (`weekGoal` in `src/lib/gym.ts`).
   The pointer under the weekly bar is last week's volume up to the same weekday (`lastWeekByNow`).
+- Finish logs the workout on the day and time it is tapped (`finished` in `src/lib/gym.ts`). One left open and finished on a later
+  day is logged at its last set instead.
+- The timeline shows completed workouts (`src/lib/workouts.ts`): a bar per week for total volume, and a list entry per week, or per
+  workout under the Workouts filter. One never finished shows from the next day, at its last set.
 - `src/lib/gymStore.ts` keeps everything on the phone first and sends it when there is a signal. `save_workout` replaces a
   workout's sets in one step, so sending twice is safe.
 - `public/gym-sw.js` lets the page open with no signal, typeface included. Its scope is `/gym` only.
