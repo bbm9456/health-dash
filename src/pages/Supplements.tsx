@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Dna, Plus } from 'lucide-react'
-import { supabase } from '../lib/supabase'
+import { fetchVariants, supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import { variantsForIntervention } from '../lib/genetics'
 import { changeReason, changesOf, changeText, doseText, groupPeriods, isOngoing } from '../lib/interventions'
@@ -40,11 +40,11 @@ export function SupplementsPage() {
     const [c, i, v] = await Promise.all([
       supabase.from('intervention_catalog').select('*').eq('person_id', person.id).order('name'),
       supabase.from('interventions').select('*').eq('person_id', person.id).in('kind', CATALOG_KINDS).order('started_on'),
-      supabase.from('genetic_variants').select('*').eq('person_id', person.id),
+      fetchVariants(person.id).catch(() => []), // the page works without DNA findings
     ])
     const error = c.error ?? i.error
     if (error) return setErr(error.message)
-    setErr(''); setCatalog((c.data ?? []) as CatalogItem[]); setPeriods((i.data ?? []) as Intervention[]); setVariants((v.data ?? []) as Variant[]); setSelected(new Set())
+    setErr(''); setCatalog((c.data ?? []) as CatalogItem[]); setPeriods((i.data ?? []) as Intervention[]); setVariants(v); setSelected(new Set())
     setLoaded(true)
   }, [person])
   useEffect(() => { void load() }, [load])

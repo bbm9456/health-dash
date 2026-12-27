@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, Dna, Plus, SlidersHorizontal, Trash2, TrendingDown, TrendingUp } from 'lucide-react'
-import { supabase } from '../lib/supabase'
+import { fetchVariants, supabase } from '../lib/supabase'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import { classifySignificance, variantsForBiomarker } from '../lib/genetics'
 import type { Intervention, Measurement, Note, Target, Variant } from '../lib/types'
@@ -38,11 +38,11 @@ export function BiomarkerDetailPage() {
       supabase.from('targets').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('effective_from'),
       supabase.from('notes').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('noted_on', { ascending: false }),
       supabase.from('interventions').select('*').eq('person_id', person.id),
-      supabase.from('genetic_variants').select('*').eq('person_id', person.id),
+      fetchVariants(person.id).catch(() => []), // the page works without DNA findings
     ])
     setMeas((m.data ?? []) as Measurement[]); setTargets((t.data ?? []) as Target[])
     setNotes((n.data ?? []) as Note[]); setInts((i.data ?? []) as Intervention[])
-    setVariants((v.data ?? []) as Variant[])
+    setVariants(v)
   }, [person, id])
   useEffect(() => { void load() }, [load])
 
