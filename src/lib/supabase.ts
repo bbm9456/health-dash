@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
-import type { Measurement } from './types'
+import type { Measurement, Variant } from './types'
 
 export const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL as string,
@@ -19,6 +19,18 @@ export async function fetchMeasurements(personId: string): Promise<Measurement[]
       .order('measured_on').order('id').range(out.length, out.length + PAGE - 1)
     if (error) throw error
     out.push(...((data ?? []) as Measurement[]))
+    if (!data || data.length < PAGE) return out
+  }
+}
+
+/** Every DNA finding for a person, by gene. Read in pages for the same reason as measurements. */
+export async function fetchVariants(personId: string): Promise<Variant[]> {
+  const out: Variant[] = []
+  for (;;) {
+    const { data, error } = await supabase.from('genetic_variants').select('*').eq('person_id', personId)
+      .order('gene').order('id').range(out.length, out.length + PAGE - 1)
+    if (error) throw error
+    out.push(...((data ?? []) as Variant[]))
     if (!data || data.length < PAGE) return out
   }
 }

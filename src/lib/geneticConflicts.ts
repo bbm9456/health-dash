@@ -64,27 +64,36 @@ export function genotypesOf(v: Variant): Map<string, string> {
  */
 const sameGenotype = (a: string, b: string) => a === b || sorted([...a].map((c) => PAIR[c])) === b
 
+/** The opening sentence carries the finding; report boilerplate such as ratings follows it. */
+const headline = (v: Variant) => textOf(v).split(/(?<=\.)\s/)[0].replace(/\.$/, '')
+
 /** Everyday words that don't say what a finding is about. */
-const FILLER = new Set(('about after also associated average better copy copies decreased diagnosis effect from gene genetic genotype have higher '
+const FILLER = new Set(('about after also associated average better copy copies decreased developing diagnosis effect from gene genetic genotype have higher '
   + 'increased less level levels lower marker more much normal possible possibly reduced report response risk separately slight slightly than that their this '
   + 'typical variant when with wording checked').split(' '))
 const topicOf = (v: Variant) =>
-  new Set(textOf(v).toLowerCase().split(/[^a-z0-9-]+/).filter((w) => w.length > 3 && !FILLER.has(w)))
+  new Set(headline(v).toLowerCase().split(/[^a-z0-9-]+/).filter((w) => w.length > 3 && !FILLER.has(w)))
 
 const saysNormal = (v: Variant) => /^(no|normal|typical)\b/i.test(textOf(v))
 
-/** Entries for one gene where one says normal and another doesn't, about the same thing. */
+/**
+ * Entries for one gene where one says normal and another doesn't, about the same thing.
+ * Two entries for the same marker need one topic word in common. Different markers in a gene often cover
+ * different conditions, so there every topic word of the shorter entry has to match.
+ */
 function disagree(a: Variant, b: Variant): boolean {
   const [normal, other] = saysNormal(a) ? [a, b] : [b, a]
   if (!saysNormal(normal) || saysNormal(other)) return false
   if (classifySignificance(normal.significance).tier === 'risk') return true
   if (classifySignificance(other.significance).tier === 'typical') return false
   const markers = markersOf(normal).filter(Boolean)
-  const shared = [...topicOf(other)].filter((w) => topicOf(normal).has(w))
-  return shared.length >= (markersOf(other).some((m) => markers.includes(m)) ? 1 : 2)
+  const [x, y] = [topicOf(normal), topicOf(other)]
+  const shared = [...x].filter((w) => y.has(w)).length
+  if (markersOf(other).some((m) => markers.includes(m))) return shared >= 1
+  return shared >= 2 && shared === Math.min(x.size, y.size)
 }
 
-const label = (v: Variant) => `${v.rsid ?? v.gene ?? 'Variant'}: ${(textOf(v) || v.significance || '').split(/(?<=\.)\s/)[0].replace(/\.$/, '')}`
+const label = (v: Variant) => `${v.rsid ?? v.gene ?? 'Variant'}: ${headline(v) || v.significance || ''}`
 
 export function compareFindings(variants: Variant[]): FindingComparison {
   const conflicts: FindingConflict[] = []
@@ -115,6 +124,7 @@ export function compareFindings(variants: Variant[]): FindingComparison {
     if (g) byGene.set(GENE_ALIAS[g] ?? g, [...(byGene.get(GENE_ALIAS[g] ?? g) ?? []), v])
   }
   for (const [gene, list] of byGene) {
+    if (list.some((v) => splitNote(v.interpretation).note)) continue // already explained by hand
     const hit = new Set<Variant>()
     list.forEach((a, i) => list.slice(i + 1).forEach((b) => { if (disagree(a, b)) { hit.add(a); hit.add(b) } }))
     if (!hit.size) continue

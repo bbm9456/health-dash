@@ -1290,6 +1290,9 @@ a.rsid-chip:hover {
   color: var(--accent-ink);
   text-decoration: none;
 }
+/* Some findings list dozens of markers. */
+.variant-card .badge, .variant-card .rsid-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.variant-card .row { min-width: 0; }
 .variant-body {
   margin-top: 8px;
   font-size: 13.75px;

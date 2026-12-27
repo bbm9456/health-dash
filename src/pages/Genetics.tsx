@@ -21,7 +21,7 @@ import {
   TestTube2,
   Upload,
 } from 'lucide-react'
-import { fetchMeasurements, supabase } from '../lib/supabase'
+import { fetchMeasurements, fetchVariants, supabase } from '../lib/supabase'
 import { fmtNum, today, useApp } from '../lib/app'
 import {
   classifySignificance,
@@ -81,13 +81,13 @@ export function GeneticsPage() {
 
   const load = useCallback(async () => {
     if (!person) return
-    const [vRes, m, tRes, iRes] = await Promise.all([
-      supabase.from('genetic_variants').select('*').eq('person_id', person.id).order('gene'),
+    const [v, m, tRes, iRes] = await Promise.all([
+      fetchVariants(person.id),
       fetchMeasurements(person.id),
       supabase.from('targets').select('*').eq('person_id', person.id),
       supabase.from('interventions').select('*').eq('person_id', person.id),
     ])
-    setRows((vRes.data ?? []) as Variant[])
+    setRows(v)
     setMeas(m)
     setTargets((tRes.data ?? []) as Target[])
     setInterventions((iRes.data ?? []) as Intervention[])

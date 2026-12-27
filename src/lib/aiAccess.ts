@@ -1,4 +1,4 @@
-import { fetchMeasurements, supabase } from './supabase'
+import { fetchMeasurements, fetchVariants, supabase } from './supabase'
 import { today } from './app'
 import type { Area, HealthData, SensitiveItem } from './health'
 import type { Biomarker, Conversion, Facility, Person, Practitioner } from './types'
@@ -37,7 +37,7 @@ export async function fetchHealthData(person: Person, shared: {
   const [measurements, targets, events, regions, interventions, variants, notes, sensitive] = await Promise.all([
     fetchMeasurements(person.id), all<HealthData['targets'][number]>('targets'), all<HealthData['events'][number]>('events'),
     all<HealthData['regions'][number]>('dexa_regions'), all<HealthData['interventions'][number]>('interventions'),
-    all<HealthData['variants'][number]>('genetic_variants'), all<HealthData['notes'][number]>('notes'), all<SensitiveItem>('sensitive_items'),
+    fetchVariants(person.id), all<HealthData['notes'][number]>('notes'), all<SensitiveItem>('sensitive_items'),
   ])
   return {
     sensitive,
