@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { Check, ChevronLeft, Minus, Plus } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -9,12 +9,21 @@ import {
   daysLeft, doneVolume, fmtLb, lastTime, nudge, plannedVolume, setLabel, setsToPass, standing, startingSets, weekGoal, weekOf, weeklyVolume,
   type Exercise, type Goal, type GymSet, type Lift, type Part, type Plan, type Workout,
 } from '../lib/gym'
+import '@fontsource/saira-condensed/latin-500.css'
+import '@fontsource/saira-condensed/latin-600.css'
+import '@fontsource/saira-condensed/latin-700.css'
 import './gym.css'
 
 const WEEKS = 8
 /** A date without its year, for recent days. */
 const shortDate = (iso: string | null) => fmtDate(iso).replace(/,? \d{4}$/, '')
 const UNDO_MS = 6000
+
+/** Shrinks a big number just enough to fit: `room` is how many digits fit at full size. */
+function fit(text: string, room: number): CSSProperties {
+  const digits = [...text].reduce((n, c) => n + (/\d/.test(c) ? 1 : 0.5), 0)
+  return { '--fit': Math.min(1, room / Math.max(digits, 1)) } as CSSProperties
+}
 
 interface Who { id: string; name: string; several: boolean }
 const whoKey = (userId: string) => `hd.gym.person.${userId}`
@@ -113,12 +122,11 @@ const activeWorkout = (all: Workout[], planId?: string) =>
 /** Solid is done, pale is still planned for today, and the mark is the target. */
 function GoalBar({ goal, planned = goal.done, small }: { goal: Goal; planned?: number; small?: boolean }) {
   const max = Math.max(planned, goal.target, 1) * 1.04
-  const mark = goal.target / max * 100
   return (
     <div className={`gym-bar ${small ? 'small' : ''}`} aria-hidden="true">
       <i style={{ width: `${planned / max * 100}%` }} />
       <i style={{ width: `${goal.done / max * 100}%` }} />
-      {goal.target > 0 && <><b style={{ left: `${mark}%` }} />{!small && <span style={{ right: `${100 - mark}%` }}>Target {fmtLb(goal.target)}</span>}</>}
+      {goal.target > 0 && <b style={{ left: `${goal.target / max * 100}%` }} />}
     </div>
   )
 }
@@ -156,11 +164,14 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
   const recent = weekOf(today(), 4)
   const current = new Set([...plans.flatMap((p) => p.exerciseIds), ...past.filter((w) => w.day >= recent).flatMap((w) => w.lifts.map((l) => l.exerciseId))])
   const groups = [
-    { title: 'Still to do this week', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && current.has(e.id)) },
+    { title: 'Still to do', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && current.has(e.id)) },
     { title: 'Past target', lifts: lifts.filter(({ goal: g }) => g.target > 0 && g.done > g.target) },
     { title: 'No target yet', lifts: lifts.filter(({ goal: g }) => g.target === 0) },
     { title: 'Not in use', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && !current.has(e.id)) },
   ]
+  // The solid button: the workout under way, or else the one not done for longest.
+  const lastDay = (p: Plan) => past.find((w) => w.planId === p.id)?.day ?? ''
+  const next = plans.find((p) => activeWorkout(data.workouts, p.id)) ?? [...plans].sort((a, b) => lastDay(a).localeCompare(lastDay(b)))[0]
   const older = (g: Goal) => g.from !== null && g.from !== weekOf(today(), 1)
 
   const start = (plan: Plan) => {
@@ -199,36 +210,35 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
 
   return (
     <main className="gym-top">
-      <div className="gym-row gym-head">
-        <a href="/" className="gym-link"><ChevronLeft size={18} aria-hidden="true" />Health Dash</a>
-        <span className="gym-dim">{status || (who.several ? who.name : '')}</span>
-      </div>
-      {past.length > 0 && <>
-        <h1>This week</h1>
-        <GoalBar goal={total} />
-        <div className="gym-row">
-          <span><strong>{fmtLb(total.done)} lb</strong> <span className="gym-dim">all lifts</span></span>
-          <span className={total.done > total.target ? 'gym-pct num' : 'num'}>{standing(total)}</span>
+      <header className={past.length ? 'gym-hero' : ''}>
+        <div className="gym-row gym-head">
+          <a href="/" className="gym-link"><ChevronLeft size={20} aria-hidden="true" />Health Dash</a>
+          <span className="gym-dim">{status || [who.several && who.name, past.length > 0 && (left === 1 ? 'Last day' : `${left} days left`)].filter(Boolean).join(', ')}</span>
         </div>
-        <p className="gym-dim">{older(total) && `Target from the week of ${shortDate(total.from)}. `}{left === 1 ? 'Last day. A new week starts tomorrow.' : `${left} days left, counting today. A new week starts Monday.`}</p>
-      </>}
+        {past.length > 0 && <>
+          <h1>This week</h1>
+          <div className="gym-total num" style={fit(fmtLb(total.done), 5.5)}>{fmtLb(total.done)}</div>
+          <div className="gym-row">
+            <span>lb, all lifts</span>
+            {total.target > 0 && <span className="num">Target {fmtLb(total.target)}</span>}
+          </div>
+          <GoalBar goal={total} />
+          <p className="gym-left num">{standing(total)}</p>
+          {older(total) && <p>Target from the week of {shortDate(total.from)}</p>}
+        </>}
+      </header>
 
       {plans.length === 0 && <><h1>Set up your first workout</h1><p>Name it, then add the lifts you do. Next time it opens with the weights and reps you did last.</p></>}
-      {plans.length > 0 && <>
-        <h2>Workouts</h2>
-        <div className="gym-list">
-          {plans.map((p) => {
-            const active = activeWorkout(data.workouts, p.id)
-            const last = past.find((w) => w.planId === p.id)
-            return (
-              <button key={p.id} type="button" onClick={() => start(p)}>
-                <span><strong>{p.name}</strong><br /><span className="gym-dim">{last ? `Last done ${last.day === today() ? 'today' : shortDate(last.day)}` : `${p.exerciseIds.length} lifts`}</span></span>
-                <span className="gym-link">{active ? 'Continue' : 'Start'}</span>
-              </button>
-            )
-          })}
+      {plans.length > 0 && (
+        <div className="gym-plans">
+          {plans.map((p) => (
+            <button key={p.id} type="button" className={p === next ? 'main' : ''} onClick={() => start(p)}>
+              {activeWorkout(data.workouts, p.id) ? 'Continue' : 'Start'} {p.name}
+              <small>{lastDay(p) ? `Last done ${lastDay(p) === today() ? 'today' : shortDate(lastDay(p))}` : `${p.exerciseIds.length} ${p.exerciseIds.length === 1 ? 'lift' : 'lifts'}`}</small>
+            </button>
+          ))}
         </div>
-      </>}
+      )}
       <form className="gym-add" onSubmit={create}>
         <input aria-label="New workout name" placeholder={plans.length ? 'New workout' : 'Push, Upper body…'} maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
         <button type="submit">Create</button>
@@ -435,7 +445,7 @@ function WorkoutScreen({ store, workout, startWith, status, onUndo, onClose }: {
   return <>
     <main className="gym-top">
       <div className="gym-row gym-head">
-        <button type="button" className="gym-link" onClick={onClose}><ChevronLeft size={18} aria-hidden="true" />Progress</button>
+        <button type="button" className="gym-link" onClick={onClose}><ChevronLeft size={20} aria-hidden="true" />This week</button>
         <span className="gym-dim">{status || (workout.day === today() ? workout.name : `${workout.name}, ${fmtDate(workout.day)}`)}</span>
       </div>
       <nav className="gym-strip" aria-label="Lifts">
@@ -447,15 +457,24 @@ function WorkoutScreen({ store, workout, startWith, status, onUndo, onClose }: {
             </button>
           )
         })}
-        <button type="button" className="gym-strip-add" aria-label="Add a lift" onClick={() => setAdding(true)}><Plus size={18} /></button>
+        <button type="button" className="gym-strip-add" aria-label="Add a lift" onClick={() => setAdding(true)}><Plus size={22} /></button>
       </nav>
 
       {adding || !lift ? <AddLift store={store} used={workout.lifts.map((l) => l.exerciseId)} onPick={addExercise} /> : <>
         <h1>{exercise?.name ?? 'Lift'}</h1>
-        <GoalBar goal={goal} planned={planned} />
         <div className="gym-row">
-          <span><strong>{fmtLb(goal.done)} lb</strong> <span className="gym-dim">this week</span></span>
-          <span className={goal.target > 0 && goal.done > goal.target ? 'gym-pct num' : 'num'}>{standing(goal)}</span>
+          <span className="num">{fmtLb(goal.done)} lb this week</span>
+          {goal.target > 0 && <span className="num">Target {fmtLb(goal.target)}</span>}
+        </div>
+        <GoalBar goal={goal} planned={planned} />
+        {goal.target > 0 && <p className="gym-left num">{standing(goal)}</p>}
+        <div className="gym-sets">
+          {lift.sets.map((s, i) => (
+            <div key={i} ref={i === si ? selected : undefined} className={`gym-set ${s.done ? 'done' : ''} ${i === si ? 'on' : ''}`}>
+              <button type="button" aria-label={`Edit set ${i + 1}: ${setLabel(s.parts)}`} aria-current={i === si ? 'true' : undefined} onClick={() => select(i)}><span>{i + 1}</span><b className="num">{setLabel(s.parts)}</b></button>
+              <button type="button" className="gym-tick" aria-label={`Set ${i + 1} done`} aria-pressed={s.done} onClick={() => toggle(i)}><Check strokeWidth={3.5} /></button>
+            </div>
+          ))}
         </div>
         {firstOpen(lift) >= 0 && goal.target > 0 && (
           <div className="gym-nudge">
@@ -465,15 +484,11 @@ function WorkoutScreen({ store, workout, startWith, status, onUndo, onClose }: {
             })}
           </div>
         )}
-        <div className="gym-sets">
-          {lift.sets.map((s, i) => (
-            <div key={i} ref={i === si ? selected : undefined} className={`gym-set ${s.done ? 'done' : ''} ${i === si ? 'on' : ''}`}>
-              <button type="button" aria-label={`Edit set ${i + 1}: ${setLabel(s.parts)}`} onClick={() => select(i)}><span>{i + 1}</span><b className="num">{setLabel(s.parts)}</b></button>
-              <button type="button" className="gym-tick" aria-label={`Set ${i + 1} done`} aria-pressed={s.done} onClick={() => toggle(i)}><Check strokeWidth={3.5} /></button>
-            </div>
-          ))}
+        <div className="gym-row">
+          <button type="button" className="gym-link" onClick={addSet}><Plus size={20} aria-hidden="true" />Add set</button>
+          {set && lift.sets.some((s, i) => i > si && !s.done) && <button type="button" className="gym-link" onClick={copyDown}>Copy down</button>}
+          {set && <button type="button" className="gym-link" onClick={set.parts.length > 1 ? removePart : removeSet}>{set.parts.length > 1 ? 'Remove weight' : `Remove set ${si + 1}`}</button>}
         </div>
-        <button type="button" className="gym-link" onClick={addSet}><Plus size={18} aria-hidden="true" />Add set</button>
         <details className="gym-more">
           <summary>Lift options</summary>
           {exercise && <EditLift key={exercise.id} exercise={exercise} onSave={(e) => store.putExercise(e)} />}
@@ -489,16 +504,13 @@ function WorkoutScreen({ store, workout, startWith, status, onUndo, onClose }: {
       <section className="gym-dock" aria-label="Current set">
         {set ? <>
           <div className="gym-row">
-            <span><strong>Set {si + 1}</strong> <Rest from={restFrom} /></span>
-            <span className="gym-row">
-              {lift.sets.some((s, i) => i > si && !s.done) && <button type="button" className="gym-link" onClick={copyDown}>Copy down</button>}
-              <button type="button" className="gym-link" onClick={set.parts.length > 1 ? removePart : removeSet}>Remove</button>
-            </span>
+            <span>Set {si + 1} of {lift.sets.length}</span>
+            <Rest from={restFrom} />
+            <button type="button" className="gym-link" onClick={addPart}><Plus size={20} aria-hidden="true" />Weight change</button>
           </div>
-          <div className="gym-parts">
-            {set.parts.length > 1 && set.parts.map((p, i) => <button key={i} type="button" aria-pressed={i === part} onClick={() => setPi(i)}>{setLabel([p])}</button>)}
-            <button type="button" onClick={addPart}><Plus size={15} aria-hidden="true" />Weight change</button>
-          </div>
+          {set.parts.length > 1 && <div className="gym-parts">
+            {set.parts.map((p, i) => <button key={i} type="button" aria-pressed={i === part} onClick={() => setPi(i)}>{setLabel([p])}</button>)}
+          </div>}
           <div className="gym-steps">
             <Stepper id="gym-weight" label="Weight, lb" value={set.parts[part][0]} step={step} onChange={(fn) => setNumber(0, fn)} />
             <Stepper id="gym-reps" label="Reps" value={set.parts[part][1]} step={1} onChange={(fn) => setNumber(1, fn)} />
@@ -558,7 +570,7 @@ function Stepper({ id, label, value, step, onChange }: {
   return (
     <div>
       <label htmlFor={id}>{label}</label>
-      <input id={id} inputMode="decimal" autoComplete="off" value={typed ?? String(value)}
+      <input id={id} inputMode="decimal" autoComplete="off" style={fit(typed ?? String(value), 3.6)} value={typed ?? String(value)}
         onFocus={(e) => { setTyped(String(value)); e.target.select() }}
         onBlur={() => setTyped(null)}
         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}

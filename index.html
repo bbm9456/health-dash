@@ -20,6 +20,8 @@
           document.querySelector('meta[name=viewport]').content += ', viewport-fit=cover';
           for (const [rel, href] of [['manifest', '/gym.webmanifest'], ['apple-touch-icon', '/gym-icon-180.png']])
             document.head.append(Object.assign(document.createElement('link'), { rel, href }));
+          for (const [name, content] of [['theme-color', '#000000'], ['apple-mobile-web-app-status-bar-style', 'black']])
+            document.head.append(Object.assign(document.createElement('meta'), { name, content }));
         }
       })();
     </script>
