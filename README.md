@@ -56,7 +56,8 @@ loads without the rest of the record.
   last week that matched or beat its own target, so a light week doesn't lower it (`weekGoal` in `src/lib/gym.ts`).
 - `src/lib/gymStore.ts` keeps everything on the phone first and sends it when there is a signal. `save_workout` replaces a
   workout's sets in one step, so sending twice is safe.
-- `public/gym-sw.js` lets the page open with no signal. Its scope is `/gym` only.
+- `public/gym-sw.js` lets the page open with no signal, typeface included. Its scope is `/gym` only.
+- It is always red on black, whatever the Health Dash theme. The colours are set at the top of `src/pages/gym.css`.
 - `ai_reader` keys can't read workouts.
 
 ## AI access

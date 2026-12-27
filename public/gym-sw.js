@@ -7,7 +7,15 @@ async function keep(res) {
   const html = await res.clone().text()
   const cache = await caches.open(CACHE)
   const files = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1])
-  await Promise.all(files.map(async (f) => { if (!await cache.match(f)) await cache.add(f) }))
+  const save = (f) => cache.match(f).then(async (r) => r || (await cache.add(f), cache.match(f)))
+  await Promise.all(files.map(save))
+  // The gym's typeface is named in the stylesheet, not the page.
+  for (const f of files.filter((x) => x.endsWith('.css'))) {
+    const css = await (await save(f)).text()
+    const fonts = [...css.matchAll(/\/assets\/saira-[^)"']+\.woff2/g)].map((m) => m[0])
+    await Promise.all(fonts.map(save))
+    files.push(...fonts)
+  }
   await cache.put(PAGE, res)
   for (const req of await cache.keys()) {
     const path = new URL(req.url).pathname
