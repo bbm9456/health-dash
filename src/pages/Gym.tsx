@@ -6,7 +6,7 @@ import { fmtDate, today } from '../lib/app'
 import { GymStore } from '../lib/gymStore'
 import { rememberGymUser } from '../lib/gymUser'
 import {
-  daysLeft, doneVolume, fmtLb, lastTime, lastWeekByNow, nudge, plannedVolume, setLabel, setsToPass, standing, startingSets, weekGoal, weekOf, weeklyVolume,
+  daysLeft, doneVolume, finished, fmtLb, fmtTime, lastTime, lastWeekByNow, nudge, plannedVolume, setLabel, setsToPass, standing, startingSets, weekGoal, weekOf, weeklyVolume,
   type Exercise, type Goal, type GymSet, type Lift, type Part, type Plan, type Workout,
 } from '../lib/gym'
 import '@fontsource/saira-condensed/latin-500.css'
@@ -291,7 +291,7 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
         <div className="gym-list">
           {past.slice(0, 30).map((w) => (
             <button key={w.id} type="button" onClick={() => onOpen(w.id)}>
-              <span>{w.name}<br /><span className="gym-dim">{fmtDate(w.day)}</span></span>
+              <span>{w.name}<br /><span className="gym-dim">{fmtDate(w.day)}{w.finishedAt && `, ${fmtTime(w.finishedAt)}`}</span></span>
               <span className="num">{fmtLb(w.lifts.reduce((a, l) => a + doneVolume(l), 0))} lb</span>
             </button>
           ))}
@@ -447,10 +447,12 @@ function WorkoutScreen({ store, workout, startWith, status, onUndo, onClose }: {
   }
   const finish = () => {
     const w = latest()
-    const lifts = w.lifts.map((l) => ({ ...l, sets: l.sets.filter((s) => s.done) })).filter((l) => l.sets.length)
-    if (lifts.length) store.putWorkout({ ...w, lifts, finishedAt: w.finishedAt ?? new Date().toISOString() })
+    const done = finished(w, new Date())
+    if (done) store.putWorkout(done)
     onClose()
+    if (done && !w.finishedAt) onUndo({ text: `${w.name} finished`, undo: () => store.putWorkout(w) })
   }
+  const canFinish = !workout.finishedAt && workout.lifts.some((l) => l.sets.some((s) => s.done))
 
   const nextLift = workout.lifts.findIndex((l) => firstOpen(l) >= 0)
   const planned = lift ? goal.done + plannedVolume(lift) - doneVolume(lift) : 0
@@ -461,6 +463,7 @@ function WorkoutScreen({ store, workout, startWith, status, onUndo, onClose }: {
       <div className="gym-row gym-head">
         <button type="button" className="gym-link" onClick={onClose}><ChevronLeft size={20} aria-hidden="true" />This week</button>
         <span className="gym-dim">{status || (workout.day === today() ? workout.name : `${workout.name}, ${fmtDate(workout.day)}`)}</span>
+        {canFinish && <button type="button" className="gym-link" onClick={finish}>Finish</button>}
       </div>
       <nav className="gym-strip" aria-label="Lifts">
         {workout.lifts.map((l, i) => {

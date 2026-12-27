@@ -1,6 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fmtDate, fmtNum, today } from '../lib/app'
 import { changeSummary, doseText, groupPeriods, isMed, isOngoing, type Schedule } from '../lib/interventions'
+import { fmtLb } from '../lib/gym'
+import { countText, type WorkoutWeek } from '../lib/workouts'
 import { EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention } from '../lib/types'
 
 export interface WearableLaneData {
@@ -29,10 +31,11 @@ const ms = (iso: string) => {
   return Date.UTC(y, m - 1, d)
 }
 
-export function TimelineChart({ events, interventions, schedules, selected, onSelect, from, to, onEvent, onIntervention, wearable, needsInput }: {
+export function TimelineChart({ events, interventions, schedules, selected, onSelect, from, to, onEvent, onIntervention, workoutWeeks, wearable, needsInput }: {
   events: HealthEvent[]; interventions: Intervention[]; from: string; to: string
   schedules: Schedule[]; selected: { key: string; date: string } | null; onSelect: (s: { key: string; date: string } | null) => void
   onEvent: (e: HealthEvent) => void; onIntervention: (i: Intervention) => void
+  workoutWeeks: WorkoutWeek[]
   wearable?: WearableLaneData | null
   needsInput?: Set<string>   // records with an open question, marked with a small amber dot
 }) {
@@ -50,7 +53,7 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
   }, [])
 
   const L = Math.min(176, Math.max(122, Math.round(w * 0.3)))
-  const R = 16, laneH = 36, barH = 24
+  const R = 16, laneH = 36, barH = 24, workH = 40
   const x0 = ms(from), x1 = ms(to)
   const X = (v: number) => L + ((Math.min(x1, Math.max(x0, v)) - x0) / (x1 - x0 || 1)) * (w - L - R)
 
@@ -68,10 +71,11 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
     })
     y += 6
     const routY = y + 8; y = routY + Math.max(1, routines.length) * barH + 8
+    const workY = y + 4; y = workY + workH + 4
     const wearY = wearable ? y + 10 : null
     const wearH = 58
     if (wearY != null) y = wearY + wearH + 8
-    return { lanes, sched, routines, routY, wearY, wearH, height: y + 6 }
+    return { lanes, sched, routines, routY, workY, wearY, wearH, height: y + 6 }
   }, [interventions, schedules, x0, x1, open, wearable])
 
   const ticks = useMemo(() => {
@@ -192,6 +196,29 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
     )
   })
 
+  const workoutBars = () => {
+    const weeks = workoutWeeks.filter((k) => ms(k.week) + 7 * 86400000 > x0 && ms(k.week) <= x1)
+    if (!weeks.length) return <text x={L} y={layout.workY + 18} fontSize="11" fill="var(--ink-3)">None in this period</text>
+    const top = Math.max(...weeks.map((k) => k.volume), 1), base = layout.workY + workH - 2
+    return <g>
+      <line x1={L} x2={w - R} y1={base} y2={base} stroke="var(--grid)" />
+      {weeks.map((k) => {
+        const a = X(ms(k.week)), full = X(ms(k.week) + 7 * 86400000) - a
+        const width = Math.max(2, Math.min(28, full - 1)), h = Math.max(3, k.volume / top * (workH - 8))
+        const on = selected?.key === 'workouts' && selected.date === k.week
+        const text = `${countText(k.workouts.length)}, ${fmtLb(k.volume)} lb`
+        return (
+          <g key={k.week} role="button" tabIndex={0} aria-label={`Week of ${fmtDate(k.week)}: ${text}`} style={{ cursor: 'pointer' }}
+            onClick={() => pick('workouts', k.week)} onKeyDown={(e) => { if (e.key === 'Enter') pick('workouts', k.week) }}
+            onMouseMove={(e) => show(e, `Week of ${fmtDate(k.week)}`, text)} onMouseLeave={() => setTip(null)}>
+            <rect x={a} y={base - h} width={width} height={h} rx={Math.min(2, width / 3)} fill="var(--s8)" fillOpacity={on ? 1 : 0.7} />
+            <rect x={a} y={layout.workY} width={Math.max(width, full)} height={workH} fill="transparent" />
+          </g>
+        )
+      })}
+    </g>
+  }
+
   const todayX = X(ms(today()))
 
   return (
@@ -235,6 +262,12 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
         <line x1={0} x2={w - R} y1={layout.routY - 4} y2={layout.routY - 4} stroke="var(--grid)" />
         {layout.routines.length === 0 && <text x={L} y={layout.routY + 16} fontSize="11" fill="var(--ink-3)">None in this period</text>}
         {bars(layout.routines, layout.routY, 'var(--s7)')}
+
+        <line x1={0} x2={w - R} y1={layout.workY - 4} y2={layout.workY - 4} stroke="var(--grid)" />
+        <circle cx={10} cy={layout.workY + 14} r="4" fill="var(--s8)" />
+        <text x={22} y={layout.workY + 18} fontSize="12" fontWeight="500" fill="var(--ink)">Workouts</text>
+        <text x={22} y={layout.workY + 32} fontSize="10.5" fill="var(--ink-3)">lb per week</text>
+        {workoutBars()}
 
         {wearable && layout.wearY != null && (() => {
           const top = layout.wearY

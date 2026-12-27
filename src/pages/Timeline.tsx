@@ -12,6 +12,8 @@ import { EventForm, InterventionForm } from '../components/Forms'
 import { NeedsInputBadge } from '../components/NeedsInputBadge'
 import { StartForm } from '../components/SupplementForms'
 import { changesOf, changeReason, changeSummary, changeText, doseText, kindColor, scheduleOf, schedulesOf, type Change, type Schedule } from '../lib/interventions'
+import { fmtLb, fmtTime } from '../lib/gym'
+import { byWeek, countText, fetchWorkouts, type LoggedWorkout, type WorkoutWeek } from '../lib/workouts'
 import { useReview } from '../lib/reviewContext'
 import {
   fetchWearableDaily,
@@ -37,13 +39,24 @@ const shift = (iso: string, years: number) => { const d = new Date(iso); d.setFu
 type FeedItem = { date: string; key: string } & (
   | { kind: 'event'; e: HealthEvent }
   | { kind: 'change'; c: Change }
+  | { kind: 'workouts'; k: WorkoutWeek }
   | { kind: 'schedule'; changes: Change[]; label: string; color: string })
+
+function WorkoutDetail({ w }: { w: LoggedWorkout }) {
+  return (
+    <div className="small" style={{ marginTop: 6 }}>
+      <b>{w.name}</b> <span className="muted">· {fmtDate(w.day)}, {fmtTime(w.at)} · <span className="num">{fmtLb(w.volume)} lb</span></span>
+      {w.lifts.map((l, i) => <div key={i}>{l.name} <span className="muted num">{l.sets}</span></div>)}
+    </div>
+  )
+}
 
 export function TimelinePage() {
   const { person, practitioners, facilities, biomarkerById, conversions } = useApp()
   const { recordIds, refresh } = useReview()
   const [events, setEvents] = useState<HealthEvent[]>([])
   const [interventions, setInterventions] = useState<Intervention[]>([])
+  const [workouts, setWorkouts] = useState<LoggedWorkout[]>([])
   const [meas, setMeas] = useState<Measurement[]>([])
   const [wearDaily, setWearDaily] = useState<WearableDaily[]>([])
   const [wearRecords, setWearRecords] = useState<WearableRecord[]>([])
@@ -60,14 +73,15 @@ export function TimelinePage() {
 
   const load = useCallback(async () => {
     if (!person) return
-    const [e, i, m, wd, wr] = await Promise.all([
+    const [e, i, m, wo, wd, wr] = await Promise.all([
       supabase.from('events').select('*').eq('person_id', person.id).order('occurred_on', { ascending: false }),
       supabase.from('interventions').select('*').eq('person_id', person.id).order('started_on', { ascending: false }),
       fetchMeasurements(person.id),
+      fetchWorkouts(person.id).catch(() => [] as LoggedWorkout[]),
       fetchWearableDaily(person.id, { slugs: WEARABLE_LANES.map((w) => w.slug) }).catch(() => [] as WearableDaily[]),
       fetchWearableRecords(person.id, { dataTypes: ['rest_mode_period', 'enhanced_tag', 'tag'], limit: 400 }).catch(() => [] as WearableRecord[]),
     ])
-    setEvents((e.data ?? []) as HealthEvent[]); setInterventions((i.data ?? []) as Intervention[]); setMeas(m)
+    setEvents((e.data ?? []) as HealthEvent[]); setInterventions((i.data ?? []) as Intervention[]); setMeas(m); setWorkouts(wo)
     setWearDaily(wd); setWearRecords(wr)
     setLoaded(true)
   }, [person])
@@ -76,7 +90,7 @@ export function TimelinePage() {
   const onSaved = () => { void load(); void refresh() }
 
   const to = today()
-  const earliest = useMemo(() => [...events.map((e) => e.occurred_on), ...interventions.map((i) => i.started_on)].sort()[0], [events, interventions])
+  const earliest = useMemo(() => [...events.map((e) => e.occurred_on), ...interventions.map((i) => i.started_on), ...workouts.map((w) => w.day)].sort()[0], [events, interventions, workouts])
   const sel = RANGES.find((r) => r.k === range)!
   const from = sel.y ? shift(to, sel.y) : earliest && earliest < shift(to, 1) ? earliest : shift(to, 1)
   const toPadded = (() => { const d = new Date(to); d.setDate(d.getDate() + Math.max(14, Math.round((+new Date(to) - +new Date(from)) / 86400000 * 0.03))); return d.toISOString().slice(0, 10) })()
@@ -94,6 +108,8 @@ export function TimelinePage() {
     for (const x of meas) { if (!x.event_id) continue; m.set(x.event_id, [...(m.get(x.event_id) ?? []), x]) }
     return m
   }, [meas])
+
+  const weeks = useMemo(() => byWeek(workouts), [workouts])
 
   const feed = useMemo(() => {
     const items: FeedItem[] = []
@@ -117,8 +133,13 @@ export function TimelinePage() {
     for (const [key, { schedule, date, changes }] of days) {
       items.push(changes.length > 1 ? { kind: 'schedule', changes, date, key, label: schedule.label, color: schedule.color } : { kind: 'change', c: changes[0], date, key: changes[0].key })
     }
+    if (!pracId && (lane === 'all' || lane === 'workouts')) {
+      // Weekly among everything else, so training doesn't bury visits and labs. One by one when only workouts are shown.
+      const groups = lane === 'all' ? byWeek(workouts.filter((w) => w.day >= from)) : workouts.map((w) => ({ week: w.week, volume: w.volume, workouts: [w] }))
+      for (const k of groups) items.push({ kind: 'workouts', k, date: k.workouts[0].day, key: `workouts-${k.workouts[0].id}` })
+    }
     return items.filter((x) => x.date >= from).sort((a, b) => b.date.localeCompare(a.date))
-  }, [events, interventions, lane, pracId, from])
+  }, [events, interventions, workouts, lane, pracId, from])
 
   const schedules = useMemo(() => schedulesOf(interventions), [interventions])
   const wearableLane = useMemo<WearableLaneData | null>(() => {
@@ -156,10 +177,11 @@ export function TimelinePage() {
   }, [wearDaily, wearRecords, wearMetric])
   const stepSchedule = schedules.find((s) => s.key === selected?.key)
   const step = stepSchedule?.steps.find((s) => s.date === selected?.date)
+  const week = selected?.key === 'workouts' ? weeks.find((k) => k.week === selected.date) : undefined
   const toggleDay = (d: string) => setOpenDays((s) => { const n = new Set(s); if (!n.delete(d)) n.add(d); return n })
 
   if (!person) return null
-  const empty = loaded && events.length === 0 && interventions.length === 0
+  const empty = loaded && events.length === 0 && interventions.length === 0 && workouts.length === 0
 
   return (
     <div>
@@ -207,7 +229,16 @@ export function TimelinePage() {
               </div>
             </div>
             <TimelineChart events={events} interventions={interventions} schedules={schedules} selected={selected} onSelect={setSelected} from={from} to={toPadded}
-              onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} wearable={wearableLane} needsInput={recordIds} />
+              onEvent={(e) => setEditEvent(e)} onIntervention={(i) => setEditInt(i)} workoutWeeks={weeks} wearable={wearableLane} needsInput={recordIds} />
+            {week && (
+              <div className="step">
+                <div className="row between">
+                  <h3 style={{ margin: 0 }}>Week of {fmtDate(week.week)} · {countText(week.workouts.length)}, {fmtLb(week.volume)} lb</h3>
+                  <button type="button" className="link small" onClick={() => setSelected(null)}>Close</button>
+                </div>
+                {week.workouts.map((w) => <WorkoutDetail key={w.id} w={w} />)}
+              </div>
+            )}
             {step && stepSchedule && (
               <div className="step">
                 <div className="row between">
@@ -236,6 +267,7 @@ export function TimelinePage() {
                 {LANES.map((l) => <button type="button" key={l.key} className={`chip ${lane === l.key ? 'on' : ''}`} onClick={() => setLane(l.key)}>{l.label}</button>)}
                 {schedules.map((s) => <button type="button" key={s.key} className={`chip ${lane === s.key ? 'on' : ''}`} onClick={() => setLane(s.key)}>{s.label}</button>)}
                 <button type="button" className={`chip ${lane === 'routines' ? 'on' : ''}`} onClick={() => setLane('routines')}>Routines</button>
+                <button type="button" className={`chip ${lane === 'workouts' ? 'on' : ''}`} onClick={() => setLane('workouts')}>Workouts</button>
               </div>
               <select style={{ width: 200 }} value={pracId} onChange={(e) => setPracId(e.target.value)} aria-label="Filter by doctor">
                 <option value="">All doctors</option>
@@ -243,7 +275,20 @@ export function TimelinePage() {
               </select>
             </div>
             {feed.length === 0 && <p className="muted">Nothing matches in this period.</p>}
-            {feed.map((x) => x.kind === 'schedule' ? (
+            {feed.map((x) => x.kind === 'workouts' ? (
+              <div className="feed-item" key={x.key}>
+                <div className="muted small num">{fmtDate(x.date)}</div>
+                <div>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span className="badge"><i className="dot" style={{ background: 'var(--s8)' }} />Workout</span>
+                    <b>{x.k.workouts.length > 1 ? `${countText(x.k.workouts.length)}, week of ${fmtDate(x.k.week)}` : x.k.workouts[0].name}</b>
+                    <span className="small muted num">{x.k.workouts.length === 1 && `${fmtTime(x.k.workouts[0].at)} · `}{fmtLb(x.k.volume)} lb</span>
+                    <button type="button" className="link small" aria-expanded={openDays.has(x.key)} onClick={() => toggleDay(x.key)}>{openDays.has(x.key) ? 'Hide sets' : 'Show sets'}</button>
+                  </div>
+                  {openDays.has(x.key) && x.k.workouts.map((w) => <WorkoutDetail key={w.id} w={w} />)}
+                </div>
+              </div>
+            ) : x.kind === 'schedule' ? (
               <div className="feed-item" key={x.key}>
                 <div className="muted small num">{fmtDate(x.date)}</div>
                 <div>
