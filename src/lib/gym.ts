@@ -126,6 +126,13 @@ export function weekGoal(all: Workout[], day: string, exerciseId: string | null)
   return goal
 }
 
+/** All lifts together last week, up to and including the same weekday as this one. */
+export function lastWeekByNow(all: Workout[], day: string): number {
+  const week = weekOf(day, 1), left = daysLeft(day)
+  return all.filter((w) => weekOf(w.day) === week && daysLeft(w.day) >= left)
+    .reduce((sum, w) => sum + w.lifts.reduce((a, l) => a + doneVolume(l), 0), 0)
+}
+
 /** How a week's volume compares with its target, in a few words. */
 export const standing = ({ target, done }: Pick<Goal, 'target' | 'done'>) => target === 0 ? 'No target yet'
   : done < target ? `${fmtLb(Math.ceil(target - done))} lb to go`

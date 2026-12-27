@@ -54,6 +54,7 @@ loads without the rest of the record.
   stored. A weight change within a set adds a row with the next `part_no`. `volume_lb` is weight times reps.
 - Targets run by the week, Monday to Sunday, for each lift and for all lifts together. The target is the last full week's total: the
   last week that matched or beat its own target, so a light week doesn't lower it (`weekGoal` in `src/lib/gym.ts`).
+  The pointer under the weekly bar is last week's volume up to the same weekday (`lastWeekByNow`).
 - `src/lib/gymStore.ts` keeps everything on the phone first and sends it when there is a signal. `save_workout` replaces a
   workout's sets in one step, so sending twice is safe.
 - `public/gym-sw.js` lets the page open with no signal, typeface included. Its scope is `/gym` only.

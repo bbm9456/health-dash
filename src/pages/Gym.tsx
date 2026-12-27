@@ -6,7 +6,7 @@ import { fmtDate, today } from '../lib/app'
 import { GymStore } from '../lib/gymStore'
 import { rememberGymUser } from '../lib/gymUser'
 import {
-  daysLeft, doneVolume, fmtLb, lastTime, nudge, plannedVolume, setLabel, setsToPass, standing, startingSets, weekGoal, weekOf, weeklyVolume,
+  daysLeft, doneVolume, fmtLb, lastTime, lastWeekByNow, nudge, plannedVolume, setLabel, setsToPass, standing, startingSets, weekGoal, weekOf, weeklyVolume,
   type Exercise, type Goal, type GymSet, type Lift, type Part, type Plan, type Workout,
 } from '../lib/gym'
 import '@fontsource/saira-condensed/latin-500.css'
@@ -15,6 +15,7 @@ import '@fontsource/saira-condensed/latin-700.css'
 import './gym.css'
 
 const WEEKS = 8
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 /** A date without its year, for recent days. */
 const shortDate = (iso: string | null) => fmtDate(iso).replace(/,? \d{4}$/, '')
 const UNDO_MS = 6000
@@ -119,14 +120,15 @@ const activeWorkout = (all: Workout[], planId?: string) =>
 
 /* ---------- home: this week against its target, workouts to start, history ---------- */
 
-/** Solid is done, pale is still planned for today, and the mark is the target. */
-function GoalBar({ goal, planned = goal.done, small }: { goal: Goal; planned?: number; small?: boolean }) {
+/** Solid is done, pale is still planned for today, and the tall mark is the target. The pointer is where last week stood by this weekday. */
+function GoalBar({ goal, planned = goal.done, small, lastWeek = 0 }: { goal: Goal; planned?: number; small?: boolean; lastWeek?: number }) {
   const max = Math.max(planned, goal.target, 1) * 1.04
   return (
     <div className={`gym-bar ${small ? 'small' : ''}`} aria-hidden="true">
       <i style={{ width: `${planned / max * 100}%` }} />
       <i style={{ width: `${goal.done / max * 100}%` }} />
       {goal.target > 0 && <b style={{ left: `${goal.target / max * 100}%` }} />}
+      {lastWeek > 0 && <b className="gym-then" style={{ left: `${lastWeek / max * 100}%` }} />}
     </div>
   )
 }
@@ -155,6 +157,11 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
   const [name, setName] = useState('')
   const total = weekGoal(data.workouts, today(), null)
   const left = daysLeft(today())
+  // Once last week had reached the target by this weekday, the target mark already shows it.
+  const byNow = lastWeekByNow(data.workouts, today())
+  const then = byNow < total.target ? byNow : 0
+  const thenAt = then / Math.max(total.done, total.target, 1) * 96
+  const ahead = Math.round(total.done - then)
   const plans = data.plans.filter((p) => !p.archived)
   const past = data.workouts.filter((w) => w.lifts.some((l) => doneVolume(l) > 0))
     .sort((a, b) => b.day.localeCompare(a.day) || b.startedAt.localeCompare(a.startedAt))
@@ -220,11 +227,18 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
           <div className="gym-total num" style={fit(fmtLb(total.done), 5.5)}>{fmtLb(total.done)}</div>
           <div className="gym-row">
             <span>lb, all lifts</span>
-            {total.target > 0 && <span className="num">Target {fmtLb(total.target)}</span>}
+            {total.target > 0 && <span className="num">{older(total) ? `Week of ${shortDate(total.from)}:` : 'Last week'} {fmtLb(total.target)}</span>}
           </div>
-          <GoalBar goal={total} />
-          <p className="gym-left num">{standing(total)}</p>
-          {older(total) && <p>Target from the week of {shortDate(total.from)}</p>}
+          <GoalBar goal={total} lastWeek={then} />
+          {then > 0 && (
+            <p className="gym-then-label num" style={thenAt < 30 ? undefined : thenAt > 70 ? { textAlign: 'right' } : { width: 'max-content', marginLeft: `${thenAt}%`, transform: 'translateX(-50%)' }}>
+              Last week by {WEEKDAYS[7 - left]} {fmtLb(then)}
+            </p>
+          )}
+          <p className="gym-row gym-left num">
+            <span>{standing(total)}</span>
+            {then > 0 && <span>{ahead === 0 ? 'Level' : `${fmtLb(Math.abs(ahead))} lb ${ahead > 0 ? 'ahead' : 'behind'}`}</span>}
+          </p>
         </>}
       </header>
 
