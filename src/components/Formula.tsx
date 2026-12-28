@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Camera, ExternalLink, X } from 'lucide-react'
 import { fmtDate, today } from '../lib/app'
-import { barcodeOf, fetchLabel, searchLabels, servingChoices, toFormula, type LabelMatch, type RawLabel } from '../lib/dsld'
+import { barcodeOf, fetchLabel, searchLabels, servingChoices, toFormula, type LabelResults, type RawLabel } from '../lib/dsld'
 import { amountText, countOf, dailyTotals, editRow, fmtAmount, labelAge, labelUrl, SECTIONS, servingsPerDay, type Formula, type Ingredient } from '../lib/formula'
 import { MAX_PHOTOS, readLabelPhotos } from '../lib/labelPhoto'
 import { supabase } from '../lib/supabase'
@@ -43,7 +43,7 @@ export function PhotoButton({ label, onRead }: { label: string; onRead: OnPick }
 /** Matches from the NIH label database for what is typed, a moment after typing stops. */
 export function LabelSearch({ query, onPick }: { query: string; onPick: OnPick }) {
   const q = query.trim()
-  const [found, setFound] = useState<{ q: string; matches: LabelMatch[]; err: string }>({ q: '', matches: [], err: '' })
+  const [found, setFound] = useState<LabelResults & { q: string; err: string }>({ q: '', matches: [], brandOnly: null, err: '' })
   const [limit, setLimit] = useState(SHORT)
   const [opening, setOpening] = useState('')
   const [openErr, setOpenErr] = useState('')
@@ -55,8 +55,8 @@ export function LabelSearch({ query, onPick }: { query: string; onPick: OnPick }
     if (!ready) return
     const stop = new AbortController()
     const timer = setTimeout(() => {
-      searchLabels(q, stop.signal).then((matches) => setFound({ q, matches, err: '' }))
-        .catch(() => { if (!stop.signal.aborted) setFound({ q, matches: [], err: "Couldn't reach the NIH label database. Try again in a moment." }) })
+      searchLabels(q, stop.signal).then((r) => setFound({ q, ...r, err: '' }))
+        .catch(() => { if (!stop.signal.aborted) setFound({ q, matches: [], brandOnly: null, err: "Couldn't reach the NIH label database. Try again in a moment." }) })
     }, 350)
     return () => { clearTimeout(timer); stop.abort() }
   }, [q, ready])
@@ -80,10 +80,11 @@ export function LabelSearch({ query, onPick }: { query: string; onPick: OnPick }
       <div className="picklist">{servingChoices(choose).map((s) => <button type="button" key={s.order} onClick={() => take(choose, s.order)}>{s.text}</button>)}</div>
     </div>
   )
-  const { matches, err } = found
+  const { matches, brandOnly, err } = found
   return (
     <div style={{ marginTop: 12 }}>
       <div className="muted xs">From the NIH supplement label database{found.q === q && matches[0]?.close ? '. Nothing matches every word, so these are the closest names' : ''}</div>
+      {found.q === q && brandOnly && <p className="small" role="status" style={{ margin: '6px 0' }}>These are only some of the {brandOnly} products. To find yours, add a word from its name.</p>}
       {(err || openErr) && <div className="err" role="alert">{err || openErr}</div>}
       {found.q !== q ? <p className="muted small" role="status">Searching…</p> : !err && matches.length === 0 ? (
         <p className="muted small">{barcodeOf(q) ? 'No label has that barcode. Try the product name.' : 'No label found. Try the brand and the main words of the name.'}</p>
