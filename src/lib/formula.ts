@@ -1,0 +1,149 @@
+import type { Intervention } from './types.ts'
+
+export interface Ingredient {
+  name: string
+  group: string            // the label database's common name, used to add up the same nutrient across products
+  category: string
+  form: string | null      // "Methylcobalamin"
+  note: string | null
+  amount: number | null    // per serving; null when the label gives no amount
+  unit: string | null
+  below: boolean           // printed as "less than" the amount
+  depth: number            // above 0 when it is listed as part of the row before it
+}
+/** What is in a supplement, as confirmed against the bottle. Saved on each period it was taken. */
+export interface Formula {
+  source: 'dsld'
+  label_id: string
+  label_date: string | null // when the label was added to the database
+  off_market: boolean
+  name: string
+  brand: string | null
+  upc: string | null
+  serving: { quantity: number; unit: string; note: string | null }
+  ingredients: Ingredient[]
+  other: string | null
+  edited: boolean           // changed by hand to match the bottle
+  confirmed_on: string
+}
+
+/** The formula as it is saved: rows left without a name are dropped. */
+export const confirmed = (f: Formula): Formula => ({ ...f, ingredients: f.ingredients.filter((i) => i.name.trim()) })
+
+export const labelUrl = (f: Pick<Formula, 'label_id'>) => `https://dsld.od.nih.gov/label/${f.label_id}`
+
+/** 1125 as "1,125", 0.3333 as "0.333", 10000000000 (common for probiotics) as "10 billion" */
+export const fmtAmount = (n: number): string => n >= 1e9 ? `${fmtAmount(n / 1e9)} billion` : n >= 1e6 ? `${fmtAmount(n / 1e6)} million` : n.toLocaleString('en-US', n >= 100 ? { maximumFractionDigits: 1 } : { maximumSignificantDigits: 3 })
+export const countOf = (n: number, unit: string) =>
+  `${fmtAmount(n)} ${n === 1 ? unit : /[^aeiou]y$/.test(unit) ? `${unit.slice(0, -1)}ies` : `${unit}s`}`
+export const amountText = (i: Pick<Ingredient, 'amount' | 'unit' | 'below'>, times = 1) =>
+  i.amount == null ? null : `${i.below ? '<' : ''}${fmtAmount(i.amount * times)}${i.unit ? ` ${i.unit}` : ''}`
+
+/** How many servings a day a number of capsules, tablets and so on comes to. */
+export const servingsPerDay = (f: Formula, unitsPerDay: number) => unitsPerDay / f.serving.quantity
+
+/** The dose wording saved with a period, so the timeline and AI tools read it like any other dose. */
+export const doseFor = (f: Formula, unitsPerDay: number) =>
+  ({ dose: countOf(unitsPerDay, f.serving.unit), frequency: Number.isInteger(unitsPerDay) ? 'daily' : 'daily on average' })
+
+/**
+ * The dose wording after the daily count changes. Wording the person typed ("5000 IU") is kept, because only
+ * they know how it relates to the count.
+ */
+export function redose(f: Formula, before: number | null, after: number, now: { dose: string; frequency: string }) {
+  const auto = before == null ? null : doseFor(f, before)
+  const untouched = (!now.dose && !now.frequency) || (now.dose === auto?.dose && now.frequency === auto.frequency)
+  return untouched ? doseFor(f, after) : now
+}
+
+// ---------- totals ----------
+
+// The database has used several common names for the same vitamin over the years.
+const VITAMINS: [RegExp, string][] = [
+  [/^vitamin a\b/, 'Vitamin A'], [/^(vitamin b1\b|thiamin)/, 'Thiamin (B1)'], [/^(vitamin b2\b|riboflavin)/, 'Riboflavin (B2)'],
+  [/^(vitamin b3\b|niacin)/, 'Niacin (B3)'], [/^(vitamin b5\b|pantothenic)/, 'Pantothenic acid (B5)'], [/^vitamin b6\b/, 'Vitamin B6'],
+  [/^(vitamin b7\b|biotin)/, 'Biotin (B7)'], [/^(vitamin b9\b|folate|folic)/, 'Folate (B9)'], [/^vitamin b12\b/, 'Vitamin B12'],
+  [/^vitamin c\b/, 'Vitamin C'], [/^vitamin d\b/, 'Vitamin D'], [/^vitamin e\b/, 'Vitamin E'], [/^vitamin k\b/, 'Vitamin K'],
+]
+const MINERAL = /^(boron|calcium|chloride|chromium|copper|iodine|iron|magnesium|manganese|molybdenum|phosphorus|potassium|selenium|sodium|vanadium|zinc)\b/i
+export function nutrientName(i: Pick<Ingredient, 'name' | 'group'>) {
+  const group = (i.group || i.name).trim().replace(/ \(unspecified\)$/i, '')
+  return VITAMINS.find(([re]) => re.test(group.toLowerCase()))?.[1] ?? group.charAt(0).toUpperCase() + group.slice(1)
+}
+/** Rows a person typed in have no category of their own. */
+const categoryOf = (i: Ingredient, nutrient: string) => VITAMINS.some(([, name]) => name === nutrient) ? 'vitamin' : MINERAL.test(nutrient) ? 'mineral' : i.category
+
+const MASS: Record<string, number> = { mcg: 1, mg: 1000, g: 1_000_000 }
+/**
+ * Puts an amount in a unit it can be added in. IU is only converted for vitamin D, where it is a fixed amount; for vitamins A and E
+ * it depends on the form. Folate in DFE is not the same as plain mcg, so it is counted apart.
+ */
+function comparable(nutrient: string, amount: number, unit: string): { amount: number; unit: string; shown: string } {
+  const plain = unit.replace(/ (RAE|NE)$/, '')
+  if (plain in MASS) return { amount: amount * MASS[plain], unit: 'mcg', shown: plain }
+  if (unit === 'mg DFE') return { amount: amount * 1000, unit: 'mcg DFE', shown: 'mcg DFE' }
+  if (unit === 'IU' && nutrient === 'Vitamin D') return { amount: amount / 40, unit: 'mcg', shown: 'mcg' }
+  return { amount, unit, shown: unit }
+}
+const readable = (amount: number, shown: string) => `${fmtAmount(amount / (MASS[shown] ?? 1))} ${shown}`
+
+const isFoodFact = (i: Ingredient) => /^(calories|cholesterol)/i.test(i.group) || /\bfat\b/i.test(i.group)
+
+/** `amount` is in `unit`, the one it is added up in; `shown` is the unit the label uses. */
+interface Amount { nutrient: string; category: string; amount: number; unit: string; shown: string; below: boolean }
+/**
+ * One amount per nutrient and unit in a serving. A row listed under another is part of it, so it only counts when the row
+ * above doesn't already cover that nutrient, and of several such rows for one nutrient only the largest (the "total" line) counts.
+ */
+export function servingAmounts(f: Formula): Amount[] {
+  const blocks: Ingredient[][] = []
+  for (const i of f.ingredients) {
+    if (i.depth === 0 || !blocks.length) blocks.push([i])
+    else blocks.at(-1)!.push(i)
+  }
+  const out = new Map<string, Amount>()
+  for (const block of blocks) {
+    const mine = new Map<string, Amount>()
+    const covered = new Set<string>()
+    block.forEach((i, n) => {
+      if (!i.amount || !i.unit || isFoodFact(i)) return
+      const nutrient = nutrientName(i)
+      if (n === 0) covered.add(nutrient)
+      else if (covered.has(nutrient)) return
+      const c = comparable(nutrient, i.amount, i.unit)
+      const key = `${nutrient}|${c.unit}`
+      if ((mine.get(key)?.amount ?? 0) < c.amount) mine.set(key, { nutrient, category: categoryOf(i, nutrient), below: i.below, ...c })
+    })
+    for (const [key, a] of mine) {
+      const seen = out.get(key)
+      out.set(key, seen ? { ...seen, amount: seen.amount + a.amount, below: seen.below || a.below } : a)
+    }
+  }
+  return [...out.values()]
+}
+
+export interface NutrientTotal { key: string; nutrient: string; section: string; text: string; from: { id: string; name: string; text: string }[] }
+export const SECTIONS = ['Vitamins', 'Minerals', 'Everything else']
+const sectionOf = (category: string) => category === 'vitamin' ? SECTIONS[0] : category === 'mineral' ? SECTIONS[1] : SECTIONS[2]
+
+/** What a day's supplements add up to. Amounts that can't be converted into each other get a line each. */
+export function dailyTotals(periods: Intervention[]): NutrientTotal[] {
+  const by = new Map<string, Amount & { from: { id: string; name: string; amount: number; below: boolean }[] }>()
+  for (const p of periods) {
+    if (!p.formula || !p.units_per_day) continue
+    const times = servingsPerDay(p.formula, Number(p.units_per_day))
+    for (const a of servingAmounts(p.formula)) {
+      const key = `${a.nutrient}|${a.unit}`
+      const t = by.get(key) ?? { ...a, amount: 0, below: false, from: [] }
+      t.amount += a.amount * times
+      t.below ||= a.below
+      t.from.push({ id: p.id, name: p.name, amount: a.amount * times, below: a.below })
+      by.set(key, t)
+    }
+  }
+  const show = (amount: number, shown: string, below: boolean) => `${below ? 'up to ' : ''}${readable(amount, shown)}`
+  return [...by].map(([key, t]) => ({
+    key, nutrient: t.nutrient, section: sectionOf(t.category), text: show(t.amount, t.shown, t.below),
+    from: t.from.sort((a, b) => b.amount - a.amount).map((s) => ({ id: s.id, name: s.name, text: show(s.amount, t.shown, s.below) })),
+  })).sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || a.nutrient.localeCompare(b.nutrient, 'en', { numeric: true }))
+}

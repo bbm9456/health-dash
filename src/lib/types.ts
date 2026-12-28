@@ -1,3 +1,5 @@
+import type { Formula } from './formula.ts'
+
 export type EventType =
   | 'visit' | 'lab_draw' | 'imaging' | 'dexa' | 'procedure' | 'diagnosis'
   | 'vaccination' | 'hospitalization' | 'genetic_test' | 'other'
@@ -56,11 +58,12 @@ export interface Intervention {
   frequency: string | null; details: string | null; started_on: string; stopped_on: string | null
   reason: string | null; practitioner_id: string | null
   catalog_id: string | null; stop_date_unknown: boolean; stop_reason: string | null
+  formula: Formula | null; units_per_day: number | null // how many are taken a day, in the formula's unit
 }
 /** A supplement, medication or peptide on a person's pick list. */
 export interface CatalogItem {
   id: string; person_id: string; kind: CatalogKind; name: string; brand: string | null
-  default_dose: string | null; default_frequency: string | null; notes: string | null; hidden: boolean
+  default_dose: string | null; default_frequency: string | null; notes: string | null; hidden: boolean; formula: Formula | null
 }
 export interface Variant {
   id: string; person_id: string; rsid: string | null; gene: string | null; genotype: string | null

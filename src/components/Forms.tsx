@@ -3,6 +3,8 @@ import { supabase } from '../lib/supabase'
 import { today, useApp } from '../lib/app'
 import { CATALOG_KINDS, EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention, type InterventionKind } from '../lib/types'
 import { correctPeriod, isMed } from '../lib/interventions'
+import { redose } from '../lib/formula'
+import { DailyCount, IngredientList } from './Formula'
 import { Modal } from './Modal'
 
 /** Pick an existing doctor/facility or type a new name; new names are created on save. */
@@ -129,7 +131,14 @@ export function InterventionForm({ item, defaultKind = 'exercise', onClose, onSa
   const [err, setErr] = useState('')
   const [stopUnknown, setStopUnknown] = useState(item?.stop_date_unknown ?? false)
   const [stopReason, setStopReason] = useState(item?.stop_reason ?? '')
+  const [perDay, setPerDay] = useState(item?.units_per_day == null ? null : Number(item.units_per_day))
   const med = !!item && isMed(item)
+  const recount = (n: number | null) => {
+    setPerDay(n)
+    if (!item?.formula || !n) return
+    const next = redose(item.formula, perDay, n, { dose, frequency })
+    setDose(next.dose); setFrequency(next.frequency)
+  }
 
   const save = async () => {
     if (!person || !household) return
@@ -143,6 +152,7 @@ export function InterventionForm({ item, defaultKind = 'exercise', onClose, onSa
         person_id: person.id, kind, name: name.trim(), dose: dose || null, frequency: frequency || null,
         details: details || null, reason: reason || null, started_on: started, stopped_on: end,
         stop_date_unknown: stopUnknown, stop_reason: stopReason || null, practitioner_id,
+        ...(item?.formula && { units_per_day: perDay }),
       }
       if (item?.catalog_id) {
         const problem = await correctPeriod(item, row)
@@ -169,6 +179,7 @@ export function InterventionForm({ item, defaultKind = 'exercise', onClose, onSa
           </select></div>
         <div className="field"><label>Name</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Zone 2 cardio, strength 3x/week…" /></div>
       </div>}
+      {item?.formula && <><IngredientList formula={item.formula} perDay={perDay} /><DailyCount formula={item.formula} value={perDay} onChange={recount} /></>}
       <div className="grid2">
         <div className="field"><label>{med ? 'Dose' : 'Amount'}</label><input value={dose} onChange={(e) => setDose(e.target.value)} placeholder={med ? '5000 IU' : '45 min'} /></div>
         <div className="field"><label>How often</label><input value={frequency} onChange={(e) => setFrequency(e.target.value)} placeholder="Daily, 3x per week…" /></div>

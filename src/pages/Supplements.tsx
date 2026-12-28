@@ -7,16 +7,17 @@ import { variantsForIntervention } from '../lib/genetics'
 import { changeReason, changesOf, changeText, doseText, groupPeriods, isOngoing } from '../lib/interventions'
 import { CATALOG_KINDS, KIND_LABELS, type CatalogItem, type Intervention, type InterventionKind, type Variant } from '../lib/types'
 import { InterventionForm } from '../components/Forms'
+import { DailyTotals, IngredientList } from '../components/Formula'
 import { HistoryChart } from '../components/HistoryChart'
 import { CardSkeleton } from '../components/Skeleton'
-import { CatalogForm, ChangeDoseForm, StartForm, StopForm } from '../components/SupplementForms'
+import { CatalogForm, ChangeDoseForm, IngredientsForm, StartForm, StopForm } from '../components/SupplementForms'
 
 const RANGES = [{ label: '1 year', y: 1 }, { label: '3 years', y: 3 }, { label: '5 years', y: 5 }, { label: 'All', y: 0 }]
 const LOG_PAGE = 25
 
 type Dialog =
   | { type: 'start'; item?: CatalogItem } | { type: 'dose'; period: Intervention } | { type: 'stop'; periods: Intervention[] }
-  | { type: 'edit'; period: Intervention } | { type: 'catalog'; item?: CatalogItem }
+  | { type: 'edit' | 'ingredients'; period: Intervention } | { type: 'catalog'; item?: CatalogItem }
 
 const KindBadge = ({ kind }: { kind: InterventionKind }) => kind === 'supplement' ? null : (
   <span className="badge" style={{ marginLeft: 8 }}>{kind === 'peptide' && <i className="dot" style={{ background: 'var(--s8)' }} />}{KIND_LABELS[kind]}</span>
@@ -133,10 +134,12 @@ export function SupplementsPage() {
                     ))}
                   </div>
                   <div className="muted xs">{itemById.get(p.catalog_id ?? '')?.brand}</div>
+                  {p.formula && <IngredientList formula={p.formula} perDay={p.units_per_day == null ? null : Number(p.units_per_day)} />}
                 </td>
                 <td>{doseText(p) || <span className="muted">Not recorded</span>}</td>
                 <td className="num small" style={{ whiteSpace: 'nowrap' }}>{fmtDate(p.started_on)}</td>
                 <td><div className="row actions">
+                  {p.kind === 'supplement' && p.catalog_id && <button type="button" className="link small" onClick={() => setDialog({ type: 'ingredients', period: p })}>{p.formula ? 'Ingredients' : 'Add ingredients'}</button>}
                   <button type="button" className="link small" onClick={() => setDialog({ type: 'dose', period: p })}>Change dose</button>
                   <button type="button" className="link small" onClick={() => setDialog({ type: 'stop', periods: [p] })}>Stop</button>
                   <button type="button" className="link small" onClick={() => setDialog({ type: 'edit', period: p })}>Edit</button>
@@ -146,6 +149,8 @@ export function SupplementsPage() {
           </table></div>
         )}
       </div>
+
+      <DailyTotals current={current} />
 
       {periods.length > 0 && (
         <div className="card">
@@ -206,6 +211,7 @@ export function SupplementsPage() {
       {dialog?.type === 'start' && <StartForm item={dialog.item} onClose={close} onSaved={load} />}
       {dialog?.type === 'dose' && <ChangeDoseForm current={dialog.period} onClose={close} onSaved={load} />}
       {dialog?.type === 'stop' && <StopForm items={dialog.periods} onClose={close} onSaved={load} />}
+      {dialog?.type === 'ingredients' && <IngredientsForm period={dialog.period} brand={itemById.get(dialog.period.catalog_id ?? '')?.brand ?? null} onClose={close} onSaved={load} />}
       {dialog?.type === 'edit' && <InterventionForm item={dialog.period} onClose={close} onSaved={load} />}
       {dialog?.type === 'catalog' && <CatalogForm item={dialog.item} used={!!dialog.item && !!lastPeriod(dialog.item)} onClose={close} onSaved={load} />}
     </div>
