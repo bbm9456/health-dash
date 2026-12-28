@@ -1085,6 +1085,20 @@ kbd {
   padding: 10px 12px;
 }
 .picklist button:last-child { border-bottom: 0; }
+/* Supplement ingredients */
+.old-label { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: var(--warning-bg); color: var(--warning-ink); }
+.old-label svg { flex: none; margin-top: 3px; }
+.formula-check { max-height: 340px; overflow: auto; border: 1px solid var(--border-strong); border-radius: 10px; }
+.formula-check table { table-layout: fixed; }
+.formula-check th, .formula-check td { padding: 6px 4px; vertical-align: middle; overflow-wrap: anywhere; }
+.formula-check th:first-child { padding-left: 12px; }
+.formula-check th:nth-child(2), .formula-check th:nth-child(3) { width: 27%; max-width: 112px; }
+.formula-check th:last-child { width: 40px; }
+.formula-check input { width: 100%; min-width: 0; padding: 6px 8px; }
+.ingredients { margin: 6px 0 12px; }
+.ingredients summary { cursor: pointer; color: var(--accent-ink); }
+.ingredients table { margin-top: 6px; }
+.ingredients td { padding: 5px 12px; }
 .row.actions { flex-wrap: nowrap; justify-content: flex-end; white-space: nowrap; gap: 14px; }
 .step {
   margin-top: 14px;
