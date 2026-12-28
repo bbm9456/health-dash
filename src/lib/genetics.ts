@@ -259,9 +259,14 @@ export function variantsForBiomarker(slug: string, variants: Variant[]): Variant
     .sort((a, b) => classifySignificance(a.significance).rank - classifySignificance(b.significance).rank)
 }
 
-/** Reverse lookup: which recorded genetic variants relate to a given supplement or medication? */
-export function variantsForIntervention(item: Intervention, variants: Variant[]): { variant: Variant; caution: boolean; reason: string }[] {
-  const out: { variant: Variant; caution: boolean; reason: string }[] = []
+export interface GeneMatch { gene: string; variants: Variant[]; caution: boolean; reason: string }
+
+/**
+ * Reverse lookup: which genes with recorded findings relate to a given supplement or medication? One entry per gene, with every
+ * finding on it, the most serious first. It is a caution if any of its findings is.
+ */
+export function genesForIntervention(item: Intervention, variants: Variant[]): GeneMatch[] {
+  const byGene = new Map<string, GeneMatch>()
   for (const v of variants) {
     const g = geneKeyOf(v.gene)
     const rules = g ? GENE_INTERVENTIONS[g] : undefined
@@ -269,12 +274,17 @@ export function variantsForIntervention(item: Intervention, variants: Variant[])
     const sig = classifySignificance(v.significance)
     for (const rule of rules) {
       if (rule.pattern.test(item.name)) {
-        out.push({ variant: v, caution: !!rule.caution && sig.tier !== 'typical', reason: rule.reason })
+        const match = byGene.get(g) ?? { gene: g, variants: [], caution: false, reason: rule.reason }
+        match.variants.push(v)
+        match.caution ||= !!rule.caution && sig.tier !== 'typical'
+        byGene.set(g, match)
         break
       }
     }
   }
-  return out.sort((a, b) => Number(b.caution) - Number(a.caution) || classifySignificance(a.variant.significance).rank - classifySignificance(b.variant.significance).rank)
+  const rank = (v: Variant) => classifySignificance(v.significance).rank
+  for (const m of byGene.values()) m.variants.sort((a, b) => rank(a) - rank(b))
+  return [...byGene.values()].sort((a, b) => Number(b.caution) - Number(a.caution) || rank(a.variants[0]) - rank(b.variants[0]))
 }
 
 export interface GeneticGap {

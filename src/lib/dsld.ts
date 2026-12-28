@@ -36,7 +36,7 @@ export function barcodeOf(query: string): string | null {
   return d.length === 13 && d[0] === '0' ? d.slice(1) : d.length >= 12 && d.length <= 14 ? d : null
 }
 
-const words = (s: string) => s.toLowerCase().replace(/\b((?:[a-z]\.){2,})/g, (m) => m.replace(/\./g, '')).split(/[^a-z0-9]+/).filter(Boolean)
+const words = (s: string) => s.toLowerCase().replace(/\bmulti[\s-]+(?=vitamin|mineral)/g, 'multi').replace(/\b((?:[a-z]\.){2,})/g, (m) => m.replace(/\./g, '')).split(/[^a-z0-9]+/).filter(Boolean)
 const tidyUnit = (unit: string) => unit.trim().replace(/\((s|ies)\)$/i, '').toLowerCase().replace(/gummie$/, 'gummy')
 const toMatch = (id: string, s: RawSummary): LabelMatch => ({
   id, name: s.fullName, brand: s.brandName, close: false, offMarket: !!s.offMarket, year: s.entryDate?.slice(0, 4) ?? null,
@@ -47,26 +47,29 @@ type Hit = { _id: string; _score: number; _source: RawSummary }
 const search = (q: string, size: number, signal?: AbortSignal, brand?: string) =>
   get<{ hits?: Hit[] }>(`search-filter?${new URLSearchParams({ q, size: String(size), ...(brand && { brand }) })}`, signal).then((r) => r.hits ?? [])
 
+export interface LabelResults { matches: LabelMatch[]; brandOnly: string | null /* set when only a brand was typed, so the matches are just some of its products */ }
+
 /**
  * Labels matching a product name or barcode, best first. Of equally good matches, ones with fewer other words in the name come first,
  * then ones still sold, then newer labels.
  */
-export async function searchLabels(query: string, signal?: AbortSignal): Promise<LabelMatch[]> {
+export async function searchLabels(query: string, signal?: AbortSignal): Promise<LabelResults> {
   const barcode = barcodeOf(query)
   if (barcode) {
     // An unknown barcode still returns unrelated products, so check each label's own barcode.
     const hits = await search(barcode, 8, signal)
     const labels = await Promise.all(hits.map((h) => get<RawLabel>(`label/${h._id}`, signal)))
-    return labels.filter((l) => l.upcSku && digits(l.upcSku) === barcode).map((l) => toMatch(String(l.id), l))
+    const matches = labels.filter((l) => l.upcSku && digits(l.upcSku) === barcode).map((l) => toMatch(String(l.id), l))
       .sort((a, b) => Number(a.offMarket) - Number(b.offMarket) || (b.year ?? '').localeCompare(a.year ?? ''))
+    return { matches, brandOnly: null }
   }
   const wanted = [...new Set(words(query))]
   const first = await searchNames(query, signal)
   // Once the brand is known, search inside it: "life extension k complex" otherwise never reaches Life Extension's Super K.
   const brand = [...new Set(first.map((h) => h._source.brandName ?? ''))]
-    .filter((b) => words(b).length && words(b).every((w) => wanted.includes(w))).sort((a, b) => b.length - a.length)[0]
-  const rest = brand ? wanted.filter((w) => !words(brand).includes(w)) : []
-  const inBrand = rest.length ? await searchNames(rest.join(' '), signal, brand) : []
+    .filter((b) => words(b).length && words(b).every((x) => wanted.some((w) => inBrandName(w, x)))).sort((a, b) => b.length - a.length)[0]
+  const rest = brand ? wanted.filter((w) => !words(brand).some((x) => inBrandName(w, x))) : []
+  const inBrand = brand ? await searchNames(rest.join(' ') || brand, signal, brand) : []
   const hits = new Map([...first, ...inBrand].map((h) => [h._id, h]))
   const ranked = [...hits.values()].map((h) => {
     const have = words(`${h._source.brandName ?? ''} ${h._source.fullName}`)
@@ -83,13 +86,18 @@ export async function searchLabels(query: string, signal?: AbortSignal): Promise
     if (seen.has(key)) repeats.push(m)
     else { seen.add(key); out.push(m) }
   }
-  return [...out, ...repeats]
+  return { matches: [...out, ...repeats], brandOnly: brand && !rest.length ? brand : null }
 }
+/** Longer words may be cut short, such as "encapsulation" for "Encapsulations". */
+const inBrandName = (wanted: string, word: string) => word === wanted || (wanted.length > 4 && word.startsWith(wanted))
 /** Short words such as "k" only match themselves and numbered kinds like "k2", not every word that starts with them. */
 const matches = (wanted: string, word: string) => wanted.length > 2 ? word.startsWith(wanted) : word === wanted || (word.startsWith(wanted) && /^\d+$/.test(word.slice(wanted.length)))
-/** The database doesn't match "one" to names written "O.N.E.", so ask for both. */
-const searchNames = async (q: string, signal?: AbortSignal, brand?: string) =>
-  (await Promise.all((/\bone\b/i.test(q) ? [q, q.replace(/\bone\b/gi, 'O.N.E.')] : [q]).map((x) => search(x, 40, signal, brand)))).flat()
+/** The database doesn't match "one" to names written "O.N.E.", or "multi-vitamin" to "multivitamin", so ask for both. */
+const searchNames = async (typed: string, signal?: AbortSignal, brand?: string) => {
+  const joined = typed.replace(/\bmulti[\s-]+(?=vitamin|mineral)/gi, 'multi')
+  const spellings = new Set([typed, joined, joined.replace(/\bone\b/gi, 'O.N.E.')])
+  return (await Promise.all([...spellings].map((x) => search(x, 40, signal, brand)))).flat()
+}
 
 export const fetchLabel = (id: string) => get<RawLabel>(`label/${encodeURIComponent(id)}`)
 

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { AlertTriangle, Dna, Plus } from 'lucide-react'
 import { fetchVariants, supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
-import { variantsForIntervention } from '../lib/genetics'
+import { genesForIntervention } from '../lib/genetics'
 import { changeReason, changesOf, changeText, doseText, groupPeriods, isOngoing } from '../lib/interventions'
 import { CATALOG_KINDS, KIND_LABELS, type CatalogItem, type Intervention, type InterventionKind, type Variant } from '../lib/types'
 import { InterventionForm } from '../components/Forms'
@@ -22,6 +22,12 @@ type Dialog =
 const KindBadge = ({ kind }: { kind: InterventionKind }) => kind === 'supplement' ? null : (
   <span className="badge" style={{ marginLeft: 8 }}>{kind === 'peptide' && <i className="dot" style={{ background: 'var(--s8)' }} />}{KIND_LABELS[kind]}</span>
 )
+
+/** How many findings a gene has, and each marker's result once, since several reports can cover the same one. */
+const findingsText = (found: Variant[]) => {
+  const results = [...new Set(found.map((v) => [v.rsid, v.genotype].filter(Boolean).join(' ')).filter(Boolean))]
+  return `${found.length} ${found.length === 1 ? 'finding' : 'findings'}${results.length ? `: ${results.join(', ')}` : ''}`
+}
 
 export function SupplementsPage() {
   const { person } = useApp()
@@ -120,16 +126,16 @@ export function SupplementsPage() {
                   <div className="row" style={{ gap: 6 }}>
                     <b>{p.name}</b>
                     <KindBadge kind={p.kind} />
-                    {variantsForIntervention(p, variants).map(({ variant, caution, reason }) => (
+                    {genesForIntervention(p, variants).map(({ gene, variants: found, caution, reason }) => (
                       <Link
-                        key={variant.id}
+                        key={gene}
                         to="/genetics"
                         className={`badge ${caution ? 'badge-warning' : 'badge-accent'}`}
                         style={{ textDecoration: 'none' }}
-                        title={`${variant.gene}${variant.genotype ? ` (${variant.genotype})` : ''}: ${reason}`}
+                        title={`${gene}: ${reason}. ${findingsText(found)}`}
                       >
                         {caution ? <AlertTriangle size={11} /> : <Dna size={11} />}
-                        {variant.gene}
+                        {gene}
                       </Link>
                     ))}
                   </div>
