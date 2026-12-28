@@ -38,6 +38,9 @@ npm run dev
   a brand does (`src/lib/formula.ts`). `units_per_day` is how many are taken a day. The search (`src/lib/dsld.ts`) goes from the browser
   straight to the NIH Dietary Supplement Label Database, which needs no key; only the search words are sent. The Supplements page adds up
   each nutrient across what is taken now.
+- Photos of a Supplement Facts panel are read by the Vercel function `api/read-label.ts` through OpenRouter and are not kept. It needs
+  `OPENROUTER_API_KEY` in the Vercel project's environment variables. `OPENROUTER_MODEL` is optional and must name a model that accepts
+  images and structured outputs. `npm run dev` doesn't serve this function; use `vercel dev`.
 - `review_items` hold the answers and open questions behind the Needs input page (`/needs-input`). Missing stop dates, missing doses
   and events with `details.date_approximate` are found from the records themselves (`src/lib/review.ts`). An import adds a row for
   anything else a person has to settle. `answer_review` corrects the record and keeps the earlier values in one step, and `undo_review`

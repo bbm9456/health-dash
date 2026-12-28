@@ -20,7 +20,7 @@ export interface RawLabel extends RawSummary {
   otheringredients: { text: string | null; ingredients: { name: string }[] | null } | null
 }
 
-export interface LabelMatch { id: string; name: string; brand: string | null; size: string | null; year: string | null; offMarket: boolean }
+export interface LabelMatch { id: string; name: string; brand: string | null; size: string | null; year: string | null; offMarket: boolean; close: boolean /* not every word typed is in its name */ }
 
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`${API}/${path}`, { signal })
@@ -39,15 +39,18 @@ export function barcodeOf(query: string): string | null {
 const words = (s: string) => s.toLowerCase().replace(/\b((?:[a-z]\.){2,})/g, (m) => m.replace(/\./g, '')).split(/[^a-z0-9]+/).filter(Boolean)
 const tidyUnit = (unit: string) => unit.trim().replace(/\((s|ies)\)$/i, '').toLowerCase().replace(/gummie$/, 'gummy')
 const toMatch = (id: string, s: RawSummary): LabelMatch => ({
-  id, name: s.fullName, brand: s.brandName, offMarket: !!s.offMarket, year: s.entryDate?.slice(0, 4) ?? null,
-  size: s.netContents?.[0]?.display.replace(/\((s|ies)\)/gi, (_, end: string) => end) ?? null,
+  id, name: s.fullName, brand: s.brandName, close: false, offMarket: !!s.offMarket, year: s.entryDate?.slice(0, 4) ?? null,
+  size: s.netContents?.[0]?.display.replace(/y\(ies\)/gi, 'ies').replace(/\((s|ies)\)/gi, (_, end: string) => end) ?? null,
 })
 
 type Hit = { _id: string; _score: number; _source: RawSummary }
-const search = (q: string, size: number, signal?: AbortSignal) =>
-  get<{ hits?: Hit[] }>(`search-filter?${new URLSearchParams({ q, size: String(size) })}`, signal).then((r) => r.hits ?? [])
+const search = (q: string, size: number, signal?: AbortSignal, brand?: string) =>
+  get<{ hits?: Hit[] }>(`search-filter?${new URLSearchParams({ q, size: String(size), ...(brand && { brand }) })}`, signal).then((r) => r.hits ?? [])
 
-/** Labels matching a product name or barcode, best first. Of equally good matches, ones still sold come first. */
+/**
+ * Labels matching a product name or barcode, best first. Of equally good matches, ones with fewer other words in the name come first,
+ * then ones still sold, then newer labels.
+ */
 export async function searchLabels(query: string, signal?: AbortSignal): Promise<LabelMatch[]> {
   const barcode = barcodeOf(query)
   if (barcode) {
@@ -57,21 +60,48 @@ export async function searchLabels(query: string, signal?: AbortSignal): Promise
     return labels.filter((l) => l.upcSku && digits(l.upcSku) === barcode).map((l) => toMatch(String(l.id), l))
       .sort((a, b) => Number(a.offMarket) - Number(b.offMarket) || (b.year ?? '').localeCompare(a.year ?? ''))
   }
-  // The database doesn't match "one" to names written "O.N.E.", so ask for both.
-  const queries = /\bone\b/i.test(query) ? [query, query.replace(/\bone\b/gi, 'O.N.E.')] : [query]
-  const hits = new Map((await Promise.all(queries.map((q) => search(q, 40, signal)))).flat().map((h) => [h._id, h]))
   const wanted = [...new Set(words(query))]
-  return [...hits.values()].map((h) => {
+  const first = await searchNames(query, signal)
+  // Once the brand is known, search inside it: "life extension k complex" otherwise never reaches Life Extension's Super K.
+  const brand = [...new Set(first.map((h) => h._source.brandName ?? ''))]
+    .filter((b) => words(b).length && words(b).every((w) => wanted.includes(w))).sort((a, b) => b.length - a.length)[0]
+  const rest = brand ? wanted.filter((w) => !words(brand).includes(w)) : []
+  const inBrand = rest.length ? await searchNames(rest.join(' '), signal, brand) : []
+  const hits = new Map([...first, ...inBrand].map((h) => [h._id, h]))
+  const ranked = [...hits.values()].map((h) => {
     const have = words(`${h._source.brandName ?? ''} ${h._source.fullName}`)
-    return { h, found: wanted.filter((w) => have.some((x) => x.startsWith(w))).length }
-  }).sort((a, b) => b.found - a.found || a.h._source.offMarket - b.h._source.offMarket || b.h._score - a.h._score)
-    .map(({ h }) => toMatch(h._id, h._source))
+    return { h, ours: brand && h._source.brandName === brand ? 1 : 0, found: wanted.filter((w) => have.some((x) => matches(w, x))).length,
+      extra: have.filter((x) => !wanted.some((w) => matches(w, x))).length }
+  }).sort((a, b) => b.ours - a.ours || b.found - a.found || a.extra - b.extra || a.h._source.offMarket - b.h._source.offMarket
+    || (b.h._source.entryDate ?? '').localeCompare(a.h._source.entryDate ?? '') || b.h._score - a.h._score)
+  // One line per product and size first, so that older labels of one product don't fill the list.
+  const seen = new Set<string>()
+  const repeats: LabelMatch[] = [], out: LabelMatch[] = []
+  for (const { h, found } of ranked) {
+    const m = { ...toMatch(h._id, h._source), close: found < wanted.length }
+    const key = [m.brand, m.name, m.size].join('|').toLowerCase()
+    if (seen.has(key)) repeats.push(m)
+    else { seen.add(key); out.push(m) }
+  }
+  return [...out, ...repeats]
 }
+/** Short words such as "k" only match themselves and numbered kinds like "k2", not every word that starts with them. */
+const matches = (wanted: string, word: string) => wanted.length > 2 ? word.startsWith(wanted) : word === wanted || (word.startsWith(wanted) && /^\d+$/.test(word.slice(wanted.length)))
+/** The database doesn't match "one" to names written "O.N.E.", so ask for both. */
+const searchNames = async (q: string, signal?: AbortSignal, brand?: string) =>
+  (await Promise.all((/\bone\b/i.test(q) ? [q, q.replace(/\bone\b/gi, 'O.N.E.')] : [q]).map((x) => search(x, 40, signal, brand)))).flat()
 
 export const fetchLabel = (id: string) => get<RawLabel>(`label/${encodeURIComponent(id)}`)
 
 /** Things a person counts out. Powders and liquids are counted in servings instead. */
 const COUNTED = /capsule|softgel|tablet|caplet|gumm|lozenge|pack|stick|gel cap|chew|wafer|pill|berry|drop\b|spray/
+
+/** A serving as it is saved: counted out, or as "1 serving" with its size in the note. */
+export function servingOf(quantity: number, unit: string, note: string | null): Formula['serving'] {
+  const u = tidyUnit(unit)
+  if (COUNTED.test(u) && quantity > 0) return { quantity, unit: u, note }
+  return { quantity: 1, unit: 'serving', note: u === 'serving' ? note : [`${quantity} ${u}`, note].filter(Boolean).join(', ') }
+}
 
 export interface ServingChoice { order: number; text: string }
 /** The serving sizes on a label. Some labels have one for children and one for adults. */
@@ -98,11 +128,7 @@ export function toFormula(l: RawLabel, order: number): { formula: Formula; sugge
     }
   }
   add(l.ingredientRows, 0)
-  const unit = s ? tidyUnit(s.unit) : 'serving'
-  const size = amountsFor ?? s?.maxQuantity ?? 1
-  const counted = COUNTED.test(unit) && size > 0
-  const serving = counted ? { quantity: size, unit, note: s?.notes || null }
-    : { quantity: 1, unit: 'serving', note: s ? [`${size} ${unit}`, s.notes].filter(Boolean).join(', ') : null }
+  const serving = servingOf(amountsFor ?? s?.maxQuantity ?? 1, s?.unit ?? 'serving', s?.notes || null)
   return {
     suggested: serving.quantity * (s?.minDailyServings || 1),
     formula: {

@@ -83,6 +83,10 @@ export function StartForm({ item, onClose, onSaved }: { item?: CatalogItem; onCl
     setPicked(same ?? null); setAdding(true); setChecking(true); setKind('supplement')
     setName(f.name); setBrand(f.brand ?? ''); setFormula(f); setPerDay(suggested)
   }
+  const checkFormula = (f: Formula) => {
+    if (formula?.serving.unit !== f.serving.unit) setPerDay(f.serving.quantity) // now counted in something else
+    setFormula(f)
+  }
   const startOver = () => { setPicked(null); setAdding(false); setFormula(null); setChecking(false); setPerDay(null); setDose(''); setFrequency('') }
   const chosen = picked || adding
 
@@ -91,8 +95,11 @@ export function StartForm({ item, onClose, onSaved }: { item?: CatalogItem; onCl
     if (!started || started > today()) return 'Pick a start date that is not in the future.'
     const stopped_on = ended === 'date' ? stopped : null
     if (ended === 'date' && (!stopped || stopped < started || stopped > today())) return 'Pick a stop date between the start date and today.'
+    if (!picked && !name.trim()) return 'Give it a name.'
     if (formula && !perDay) return `Enter how many ${formula.serving.unit}s are taken a day.`
     const period = { started_on: started, stopped_on, stop_date_unknown: ended === 'unknown' }
+    // A photo often doesn't show the product's name, so use the one typed here.
+    const saved = formula && confirmed(formula.source === 'photo' && !picked ? { ...formula, name: name.trim(), brand: brand.trim() || null } : formula)
     const taken = formula ? doseFor(formula, perDay!) : { dose: dose.trim() || null, frequency: frequency.trim() || null }
     let target = picked
     if (target) {
@@ -101,20 +108,20 @@ export function StartForm({ item, onClose, onSaved }: { item?: CatalogItem; onCl
     } else {
       const { data, error } = await supabase.from('intervention_catalog').insert({
         person_id: person.id, kind, name: name.trim(), brand: brand.trim() || null,
-        default_dose: taken.dose, default_frequency: taken.frequency, ...(formula && { formula: confirmed(formula) }),
+        default_dose: taken.dose, default_frequency: taken.frequency, ...(formula && { formula: saved }),
       }).select('*').single()
       if (error) throw error
       target = data as CatalogItem
       setPicked(target) // so a retry after a failed second step doesn't add it twice
     }
-    const change = { ...(target.hidden && { hidden: false }), ...(formula && checking && { formula: confirmed(formula) }) }
+    const change = { ...(target.hidden && { hidden: false }), ...(formula && checking && { formula: saved }) }
     if (Object.keys(change).length) {
       const { error } = await supabase.from('intervention_catalog').update(change).eq('id', target.id)
       if (error) throw error
     }
     const { error } = await supabase.from('interventions').insert({
       person_id: person.id, kind: target.kind, name: target.name, catalog_id: target.id,
-      ...taken, reason: reason.trim() || null, ...period, ...(formula && { formula: confirmed(formula), units_per_day: perDay }),
+      ...taken, reason: reason.trim() || null, ...period, ...(formula && { formula: saved, units_per_day: perDay }),
     })
     if (error) throw error
   })
@@ -142,9 +149,15 @@ export function StartForm({ item, onClose, onSaved }: { item?: CatalogItem; onCl
         <>
           {!item && (
             <div className="row" style={{ marginBottom: 12 }}>
-              <b>{picked?.name ?? name}</b>{(picked?.brand ?? formula?.brand) && <span className="muted">{picked?.brand ?? formula?.brand}</span>}
+              <b>{picked?.name ?? name}</b>{(picked?.brand ?? brand) && <span className="muted">{picked?.brand ?? brand}</span>}
               {!picked && <span className="badge">New on your list</span>}
               <button className="link small" onClick={startOver}>Pick another</button>
+            </div>
+          )}
+          {!picked && formula?.source === 'photo' && (
+            <div className="grid2">
+              <div className="field"><label>Name</label><input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} /></div>
+              <div className="field"><label>Brand (optional)</label><input aria-label="Brand" value={brand} onChange={(e) => setBrand(e.target.value)} /></div>
             </div>
           )}
           {!picked && !formula && (
@@ -155,7 +168,7 @@ export function StartForm({ item, onClose, onSaved }: { item?: CatalogItem; onCl
             </div>
           )}
           {formula && (checking
-            ? <FormulaCheck formula={formula} onChange={setFormula} />
+            ? <FormulaCheck formula={formula} onChange={checkFormula} />
             : <><IngredientList formula={formula} /><p className="muted small">These are the ingredients saved last time. If the label has changed, use Pick another and look it up again.</p></>)}
           {formula ? <DailyCount formula={formula} value={perDay} onChange={setPerDay} /> : <div className="grid2">
             <div className="field"><label>Dose</label><input aria-label="Dose" value={dose} onChange={(e) => setDose(e.target.value)} placeholder="5000 IU" /></div>
@@ -299,6 +312,10 @@ export function IngredientsForm({ period, brand, onClose, onSaved }: { period: I
   const [from, setFrom] = useState<'start' | 'date'>(period.formula ? 'date' : 'start')
   const [date, setDate] = useState(today())
   const { err, busy, run } = useSave(onClose, onSaved)
+  const checkFormula = (f: Formula) => {
+    if (formula?.serving.unit !== f.serving.unit) setPerDay(f.serving.quantity)
+    setFormula(f)
+  }
   const now = { dose: period.dose ?? '', frequency: period.frequency ?? '' }
   const before = period.units_per_day == null ? null : Number(period.units_per_day)
 
@@ -342,7 +359,7 @@ export function IngredientsForm({ period, brand, onClose, onSaved }: { period: I
             <b>{formula.name}</b><span className="muted">{formula.brand}</span>
             <button type="button" className="link small" onClick={() => { setFormula(null); setPicked(false) }}>{picked ? 'Pick another' : 'Look up a new label'}</button>
           </div>
-          <FormulaCheck formula={formula} onChange={setFormula} />
+          <FormulaCheck formula={formula} onChange={checkFormula} />
           <DailyCount formula={formula} value={perDay} onChange={setPerDay} />
           {now.dose && <p className="muted small">The dose you typed ({doseText(period)}) {period.formula ? 'follows the count unless you worded it yourself' : 'stays as it is'}.</p>}
           {picked && (

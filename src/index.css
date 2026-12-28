@@ -1086,6 +1086,8 @@ kbd {
 }
 .picklist button:last-child { border-bottom: 0; }
 /* Supplement ingredients */
+.old-label { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: var(--warning-bg); color: var(--warning-ink); }
+.old-label svg { flex: none; margin-top: 3px; }
 .formula-check { max-height: 340px; overflow: auto; border: 1px solid var(--border-strong); border-radius: 10px; }
 .formula-check table { table-layout: fixed; }
 .formula-check th, .formula-check td { padding: 6px 4px; vertical-align: middle; overflow-wrap: anywhere; }

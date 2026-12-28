@@ -13,8 +13,8 @@ export interface Ingredient {
 }
 /** What is in a supplement, as confirmed against the bottle. Saved on each period it was taken. */
 export interface Formula {
-  source: 'dsld'
-  label_id: string
+  source: 'dsld' | 'photo'  // where the amounts came from: the label database, or a photo of the bottle
+  label_id: string | null   // the database label it started from
   label_date: string | null // when the label was added to the database
   off_market: boolean
   name: string
@@ -30,7 +30,40 @@ export interface Formula {
 /** The formula as it is saved: rows left without a name are dropped. */
 export const confirmed = (f: Formula): Formula => ({ ...f, ingredients: f.ingredients.filter((i) => i.name.trim()) })
 
-export const labelUrl = (f: Pick<Formula, 'label_id'>) => `https://dsld.od.nih.gov/label/${f.label_id}`
+export const labelUrl = (id: string) => `https://dsld.od.nih.gov/label/${id}`
+
+const OLD_YEARS = 2
+/** How many full years ago the label was added to the database, once that is long enough for the formula to have changed. */
+export function labelAge(f: Formula, now: string): number | null {
+  if (f.source !== 'dsld' || !f.label_date) return null
+  const years = Number(now.slice(0, 4)) - Number(f.label_date.slice(0, 4)) - (now.slice(5, 10) < f.label_date.slice(5, 10) ? 1 : 0)
+  return years >= OLD_YEARS ? years : null
+}
+
+/**
+ * Changes one row. When a row's amount is the sum of the rows under it (total vitamin K over K1 and K2), correcting one of
+ * those corrects the total too.
+ */
+export function editRow(rows: Ingredient[], n: number, part: Partial<Ingredient>): Ingredient[] {
+  const out = rows.map((r, i) => i === n ? { ...r, ...part } : r)
+  const { depth } = rows[n]
+  let top = n - 1
+  while (top >= 0 && rows[top].depth >= depth) top--
+  if (top < 0 || part.amount == null) return out
+  const parent = rows[top]
+  const sum = (list: Ingredient[]) => {
+    let total = 0
+    for (let i = top + 1; i < list.length && list[i].depth > parent.depth; i++) {
+      if (list[i].depth !== depth) continue
+      if (list[i].unit !== parent.unit || list[i].amount == null) return null
+      total += list[i].amount!
+    }
+    return total
+  }
+  const before = sum(rows), after = sum(out)
+  if (parent.amount && before != null && after != null && Math.abs(before - parent.amount) < 1e-6 * parent.amount) out[top] = { ...parent, amount: Number(after.toFixed(6)) }
+  return out
+}
 
 /** 1125 as "1,125", 0.3333 as "0.333", 10000000000 (common for probiotics) as "10 billion" */
 export const fmtAmount = (n: number): string => n >= 1e9 ? `${fmtAmount(n / 1e9)} billion` : n >= 1e6 ? `${fmtAmount(n / 1e6)} million` : n.toLocaleString('en-US', n >= 100 ? { maximumFractionDigits: 1 } : { maximumSignificantDigits: 3 })
