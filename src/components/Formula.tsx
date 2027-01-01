@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Camera, ExternalLink, X } from 'lucide-react'
+import { AlertTriangle, Camera, ExternalLink, Globe, X } from 'lucide-react'
 import { fmtDate, today } from '../lib/app'
 import { barcodeOf, fetchLabel, searchLabels, servingChoices, toFormula, type LabelResults, type RawLabel } from '../lib/dsld'
-import { amountText, countOf, dailyTotals, editRow, fmtAmount, labelAge, labelUrl, SECTIONS, servingsPerDay, type Formula, type Ingredient } from '../lib/formula'
-import { MAX_PHOTOS, readLabelPhotos } from '../lib/labelPhoto'
+import { amountText, compareLabels, countOf, dailyTotals, editRow, fmtAmount, labelAge, labelUrl, SECTIONS, servingsPerDay, withRead, type Formula, type Ingredient } from '../lib/formula'
+import { MAX_PHOTOS, readLabelPhotos, readMakerPage } from '../lib/labelReader'
 import { supabase } from '../lib/supabase'
 import type { Intervention } from '../lib/types'
 
@@ -15,7 +15,7 @@ type OnPick = (f: Formula, suggested: number) => void
 /** The newest version of this label that someone corrected to match a bottle, so it only has to be done once. */
 async function savedCorrection(labelId: string): Promise<Formula | null> {
   const { data } = await supabase.from('intervention_catalog').select('formula').eq('formula->>label_id', labelId)
-  return ((data ?? []) as { formula: Formula }[]).map((r) => r.formula).filter((f) => f.edited || f.source === 'photo')
+  return ((data ?? []) as { formula: Formula }[]).map((r) => r.formula).filter((f) => f.edited || f.source !== 'dsld')
     .sort((a, b) => b.confirmed_on.localeCompare(a.confirmed_on))[0] ?? null
 }
 
@@ -36,6 +36,56 @@ export function PhotoButton({ label, onRead }: { label: string; onRead: OnPick }
       <button type="button" disabled={busy} onClick={() => input.current?.click()}><Camera size={14} /> {busy ? 'Reading the label…' : label}</button>
       <div className="muted xs" style={{ marginTop: 4 }}>{busy ? 'This can take up to a minute.' : `Fill the frame with the Supplement Facts panel. Up to ${MAX_PHOTOS} photos if it wraps around the bottle.`}</div>
       {err && <div className="err" role="alert">{err}</div>}
+    </div>
+  )
+}
+
+/** Has the maker's own product page found and read, for products or formulas the label database doesn't have. */
+export function MakerButton({ label, product, known, onRead }: { label: string; product: string; known?: Formula; onRead: OnPick }) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const open = useRef(true) // so an answer that arrives after the product was changed isn't used
+  useEffect(() => { open.current = true; return () => { open.current = false } }, [])
+  const read = async () => {
+    setBusy(true); setErr('')
+    try {
+      const { formula, suggested } = await readMakerPage(product, known ?? null)
+      if (open.current) onRead(formula, suggested)
+    } catch (e) { if (open.current) setErr((e as Error).message) } finally { if (open.current) setBusy(false) }
+  }
+  return (
+    <div style={{ margin: '10px 0' }}>
+      <button type="button" disabled={busy} onClick={() => void read()}><Globe size={14} /> {busy ? "Reading the maker's website…" : label}</button>
+      <div className="muted xs" style={{ marginTop: 4 }}>{busy ? 'This can take a few minutes.' : "AI finds the product on the maker's own website and copies its amounts for you to check."}</div>
+      {err && <div className="err" role="alert">{err}</div>}
+    </div>
+  )
+}
+
+/** A saved label beside a newly read one, showing what differs. */
+function LabelCompare({ saved, read, useLabel, onUse, onKeep }: { saved: Formula; read: Formula; useLabel: string; onUse: () => void; onKeep: () => void }) {
+  const { changes, same, rescaled, servingDiffers } = compareLabels(saved, read)
+  const from = read.source === 'photo' ? 'Your photo' : "Maker's website"
+  return (
+    <div className="label-compare" role="region" aria-label="Label comparison">
+      <p className="small" style={{ margin: '0 0 8px' }}>
+        <b>{changes.length || servingDiffers ? `${from} differs from these amounts.` : `${from} gives the same amounts.`}</b>{' '}
+        {same > 0 && changes.length > 0 && `${same} other ${same === 1 ? 'ingredient is' : 'ingredients are'} the same. `}<LabelLink f={read} />
+      </p>
+      {read.source === 'maker' && read.name && read.name.toLowerCase() !== saved.name.toLowerCase() && <p className="small" style={{ margin: '0 0 8px' }}>The page calls it <b>{read.name}</b>. Make sure that is the same product.</p>}
+      {servingDiffers && <p className="old-label small"><AlertTriangle size={14} /><span>One serving was {servingText(saved)} and is now {servingText(read)}, so the amounts below aren't for the same quantity.</span></p>}
+      {rescaled && <p className="muted small" style={{ margin: '0 0 8px' }}>One serving was {servingText(saved)} and is now {servingText(read)}. Both columns show amounts for {servingText(read)}.</p>}
+      {changes.length > 0 && <div className="formula-check"><table>
+        <thead><tr><th>Ingredient</th><th>You have</th><th>{from}</th></tr></thead>
+        <tbody>{changes.map((c) => (
+          <tr key={c.name}><td>{c.name}{c.kind === 'units' && <div className="muted xs">Units can't be compared</div>}</td>
+            <td className="num">{c.before ?? <span className="muted">Not listed</span>}</td><td className="num"><b>{c.after ?? 'Not listed'}</b></td></tr>
+        ))}</tbody>
+      </table></div>}
+      <div className="row" style={{ marginTop: 10 }}>
+        {(changes.length > 0 || servingDiffers) && <button type="button" className="primary" onClick={onUse}>{useLabel}</button>}
+        <button type="button" onClick={onKeep}>{changes.length || servingDiffers ? 'Keep the amounts I have' : 'Close'}</button>
+      </div>
     </div>
   )
 }
@@ -72,7 +122,8 @@ export function LabelSearch({ query, onPick }: { query: string; onPick: OnPick }
     } catch { setOpenErr("Couldn't open that label. Try again in a moment.") } finally { setOpening('') }
   }
 
-  const photo = <PhotoButton label="Read a photo of the label" onRead={(f, n) => onPick({ ...f, name: f.name || q }, n)} />
+  const pickRead: OnPick = (f, n) => onPick({ ...f, name: f.name || q }, n)
+  const photo = <PhotoButton label="Read a photo of the label" onRead={pickRead} />
   if (!ready) return photo
   if (choose) return (
     <div style={{ marginTop: 12 }}>
@@ -100,6 +151,7 @@ export function LabelSearch({ query, onPick }: { query: string; onPick: OnPick }
           {matches.length > limit && <button type="button" className="muted small" onClick={() => setLimit((n) => n + SHORT * 2)}>Show more</button>}
         </div>
       )}
+      {found.q === q && !brandOnly && <MakerButton key={q} label="Not listed? Read the maker's website" product={q} onRead={pickRead} />}
       {photo}
     </div>
   )
@@ -110,30 +162,43 @@ const Name = ({ i }: { i: Ingredient }) => (
   <>{i.name}{(i.form || i.note) && <div className="muted xs">{[i.form, i.note].filter(Boolean).join(' · ')}</div>}</>
 )
 const servingText = (f: Formula) => f.serving.unit === 'serving' ? f.serving.note ?? 'not described on the label' : `${countOf(f.serving.quantity, f.serving.unit)}${f.serving.note ? ` (${f.serving.note})` : ''}`
-const LabelLink = ({ f }: { f: Formula }) => f.label_id && (
+const LabelLink = ({ f }: { f: Formula }) => f.source === 'maker' && f.page_url ? (
+  <a href={f.page_url} target="_blank" rel="noreferrer">See the maker's page <ExternalLink size={11} /></a>
+) : f.label_id && (
   <a href={labelUrl(f.label_id)} target="_blank" rel="noreferrer">See the NIH label <ExternalLink size={11} /></a>
 )
 
-/** The label's amounts, open to correct so they match the bottle. */
-export function FormulaCheck({ formula, onChange }: { formula: Formula; onChange: (f: Formula) => void }) {
+/**
+ * The label's amounts, open to correct so they match the bottle. With `onUpdate` they are already saved, so newly read amounts
+ * are handed to it as a new version of the label instead of a correction.
+ */
+export function FormulaCheck({ formula, onChange, onUpdate }: { formula: Formula; onChange: (f: Formula) => void; onUpdate?: (f: Formula) => void }) {
+  const [read, setRead] = useState<Formula | null>(null)
   const rows = formula.ingredients
   const change = (ingredients: Ingredient[]) => onChange({ ...formula, ingredients, edited: true, confirmed_on: today() })
   const set = (n: number, part: Partial<Ingredient>) => change(editRow(rows, n, part))
   const years = labelAge(formula, today())
-  // The photo replaces the amounts, but keeps the product and the label it started from.
-  const fromPhoto = (f: Formula) => onChange({ ...formula, source: 'photo', serving: f.serving, ingredients: f.ingredients, other: f.other ?? formula.other, edited: false, confirmed_on: today() })
+  const product = [formula.brand, formula.name].filter(Boolean).join(' ')
   const add = () => change([...rows, { name: '', group: '', category: 'other', form: null, note: null, amount: null, unit: 'mg', below: false, depth: 0 }])
   return (
     <div className="field">
       <p className="small" style={{ margin: '0 0 8px' }}>
         Check this against your bottle and fix anything that differs. Amounts are for one serving, {servingText(formula)}.{' '}
         {formula.source === 'photo' ? <span className="muted">Read from your photo. </span>
+          : formula.source === 'maker' ? <span className="muted">Read from the maker's website by AI. </span>
           : formula.label_date && <span className="muted">Label added {fmtDate(formula.label_date)}{formula.off_market ? ', marked off market by NIH' : ''}. </span>}<LabelLink f={formula} />
       </p>
       {formula.edited ? <p className="muted small" style={{ margin: '0 0 8px' }}>Includes corrections made to match a bottle.</p> : years && (
         <p className="old-label small"><AlertTriangle size={14} /><span>This label is {years} years old and the formula may have changed. Check every amount against your bottle.</span></p>
       )}
-      {formula.source === 'dsld' && <PhotoButton label="Fill in from a photo of your bottle" onRead={fromPhoto} />}
+      {read ? (
+        <LabelCompare saved={formula} read={read} useLabel={onUpdate ? 'Update label' : 'Use the new amounts'} onKeep={() => setRead(null)}
+          onUse={() => { (onUpdate ?? onChange)(withRead(formula, read)); setRead(null) }} />
+      ) : <>
+        {(onUpdate || formula.source === 'dsld') && <MakerButton key={product} label="Compare with the maker's website" product={product} known={formula} onRead={setRead} />}
+        {(onUpdate || formula.source !== 'photo') && <PhotoButton label={onUpdate ? 'Compare with a photo of your bottle' : 'Fill in from a photo of your bottle'}
+          onRead={(f) => onUpdate ? setRead(f) : onChange(withRead(formula, f))} />}
+      </>}
       <datalist id="amount-units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
       <div className="formula-check"><table>
         <thead><tr><th>Ingredient</th><th>Amount</th><th>Unit</th><th /></tr></thead>
@@ -179,7 +244,7 @@ export function IngredientList({ formula, perDay }: { formula: Formula; perDay?:
           <tr key={n}><td style={indent(i)}><Name i={i} /></td><td className="num">{amountText(i, times) ?? <span className="muted">Not given</span>}</td></tr>
         ))}</tbody>
       </table>
-      <p className="muted xs">{formula.brand ? `${formula.brand} ` : ''}{formula.name}. Confirmed {fmtDate(formula.confirmed_on)}{formula.source === 'photo' ? ' from a photo of the bottle' : ''}{formula.edited ? ', with changes to match the bottle' : ''}. <LabelLink f={formula} /></p>
+      <p className="muted xs">{formula.brand ? `${formula.brand} ` : ''}{formula.name}. Confirmed {fmtDate(formula.confirmed_on)}{formula.source === 'photo' ? ' from a photo of the bottle' : formula.source === 'maker' ? " from the maker's website" : ''}{formula.edited ? ', with changes to match the bottle' : ''}. <LabelLink f={formula} /></p>
     </details>
   )
 }

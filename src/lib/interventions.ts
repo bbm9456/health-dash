@@ -45,8 +45,14 @@ export function changesOf(items: Intervention[]): Change[] {
   }))
 }
 
-export function changeText({ type, item, prev }: Change) {
+/** A new period that only records a changed label: same dose, other ingredients. */
+const isLabelUpdate = ({ type, item, prev }: Change) =>
+  type === 'dose' && !!prev?.formula && !!item.formula && doseText(prev) === doseText(item) && JSON.stringify(prev.formula) !== JSON.stringify(item.formula)
+
+export function changeText(change: Change) {
+  const { type, item, prev } = change
   const dose = doseText(item)
+  if (isLabelUpdate(change)) return `${item.name}: label updated`
   if (type === 'stop') return `Stopped ${item.name}`
   if (type === 'dose') return `${item.name}: ${(prev && doseText(prev)) || 'dose not recorded'} to ${dose || 'dose not recorded'}`
   return `${type === 'start' ? 'Started' : 'Restarted'} ${item.name}${dose ? ` ${dose}` : ''}`
@@ -115,8 +121,9 @@ export function scheduleSteps(items: Intervention[]): ScheduleStep[] {
 export function changeSummary(changes: Change[]) {
   const count = (t: Change['type']) => changes.filter((c) => c.type === t).length
   const parts: [number, string][] = [[count('start'), 'started'], [count('restart'), 'restarted'], [count('stop'), 'stopped']]
-  const dose = count('dose')
-  return [...parts.filter(([n]) => n).map(([n, s]) => `${n} ${s}`), ...(dose ? [`${dose} ${dose > 1 ? 'doses' : 'dose'} changed`] : [])].join(', ')
+  const labels = changes.filter(isLabelUpdate).length, dose = count('dose') - labels
+  return [...parts.filter(([n]) => n).map(([n, s]) => `${n} ${s}`), ...(dose ? [`${dose} ${dose > 1 ? 'doses' : 'dose'} changed`] : []),
+    ...(labels ? [`${labels} ${labels > 1 ? 'labels' : 'label'} updated`] : [])].join(', ')
 }
 
 export interface Schedule { key: string; label: string; color: string; items: Intervention[]; steps: ScheduleStep[] }

@@ -29,17 +29,27 @@ async function shrink(file: File): Promise<string> {
 /** Has photos of a Supplement Facts panel read, ready to check against the bottle. The photos aren't kept. */
 export async function readLabelPhotos(files: File[]): Promise<{ formula: Formula; suggested: number }> {
   if (files.length > MAX_PHOTOS) throw new Error(`Pick up to ${MAX_PHOTOS} photos.`)
-  const photos = await Promise.all(files.map(shrink))
-  const { data: { session } } = await supabase.auth.getSession()
-  const res = await fetch('/api/read-label', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token ?? ''}` }, body: JSON.stringify({ photos }),
-  })
-  const body = await res.json().catch(() => null) as { label?: ReadLabel; error?: string } | null
-  if (!res.ok || !body?.label) throw new Error(body?.error ?? "The label couldn't be read. Try again in a moment.")
-  return fromPhoto(body.label)
+  return toFormula((await post('/api/read-label', { photos: await Promise.all(files.map(shrink)) })).label, 'photo', null)
 }
 
-export function fromPhoto(l: ReadLabel): { formula: Formula; suggested: number } {
+/** Has the product's page on its maker's website found and read. Only the product's name and its ingredient names are sent. */
+export async function readMakerPage(product: string, known: Formula | null): Promise<{ formula: Formula; suggested: number }> {
+  const names = [...new Set(known?.ingredients.map((i) => i.group || i.name))]
+  const { label, url } = await post('/api/find-label', { product, names })
+  return toFormula(label, 'maker', url ?? null)
+}
+
+async function post(path: string, body: object): Promise<{ label: ReadLabel; url?: string }> {
+  const { data: { session } } = await supabase.auth.getSession()
+  const res = await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token ?? ''}` }, body: JSON.stringify(body),
+  })
+  const read = await res.json().catch(() => null) as { label?: ReadLabel; url?: string; error?: string } | null
+  if (!res.ok || !read?.label) throw new Error(read?.error ?? "The label couldn't be read. Try again in a moment.")
+  return { label: read.label, url: read.url }
+}
+
+function toFormula(l: ReadLabel, source: 'photo' | 'maker', page_url: string | null): { formula: Formula; suggested: number } {
   const serving = servingOf(l.serving_quantity && l.serving_quantity > 0 ? l.serving_quantity : 1, l.serving_unit || 'serving', l.serving_note)
   const ingredients: Ingredient[] = l.ingredients.map((r) => ({
     name: r.name, group: r.common_name || r.name, category: r.category, depth: Math.max(0, r.depth), form: r.form, note: null,
@@ -48,7 +58,7 @@ export function fromPhoto(l: ReadLabel): { formula: Formula; suggested: number }
   return {
     suggested: serving.quantity,
     formula: {
-      source: 'photo', label_id: null, label_date: null, off_market: false, name: l.name ?? '', brand: l.brand, upc: null,
+      source, page_url, label_id: null, label_date: null, off_market: false, name: l.name ?? '', brand: l.brand, upc: null,
       serving, ingredients, other: l.other_ingredients, edited: false, confirmed_on: today(),
     },
   }
