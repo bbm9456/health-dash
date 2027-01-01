@@ -98,8 +98,8 @@ export function StartForm({ item, onClose, onSaved }: { item?: CatalogItem; onCl
     if (!picked && !name.trim()) return 'Give it a name.'
     if (formula && !perDay) return `Enter how many ${formula.serving.unit}s are taken a day.`
     const period = { started_on: started, stopped_on, stop_date_unknown: ended === 'unknown' }
-    // A photo often doesn't show the product's name, so use the one typed here.
-    const saved = formula && confirmed(formula.source === 'photo' && !picked ? { ...formula, name: name.trim(), brand: brand.trim() || null } : formula)
+    // A photo often doesn't show the product's name, and a page can word it differently, so use the one typed here.
+    const saved = formula && confirmed(formula.source !== 'dsld' && !picked ? { ...formula, name: name.trim(), brand: brand.trim() || null } : formula)
     const taken = formula ? doseFor(formula, perDay!) : { dose: dose.trim() || null, frequency: frequency.trim() || null }
     let target = picked
     if (target) {
@@ -154,7 +154,7 @@ export function StartForm({ item, onClose, onSaved }: { item?: CatalogItem; onCl
               <button className="link small" onClick={startOver}>Pick another</button>
             </div>
           )}
-          {!picked && formula?.source === 'photo' && (
+          {!picked && formula && formula.source !== 'dsld' && (
             <div className="grid2">
               <div className="field"><label>Name</label><input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} /></div>
               <div className="field"><label>Brand (optional)</label><input aria-label="Brand" value={brand} onChange={(e) => setBrand(e.target.value)} /></div>
@@ -309,7 +309,7 @@ export function IngredientsForm({ period, brand, onClose, onSaved }: { period: I
   const [formula, setFormula] = useState<Formula | null>(period.formula)
   const [picked, setPicked] = useState(false)
   const [perDay, setPerDay] = useState(period.units_per_day == null ? null : Number(period.units_per_day))
-  const [from, setFrom] = useState<'start' | 'date'>(period.formula ? 'date' : 'start')
+  const [from, setFrom] = useState<'start' | 'date'>(period.formula && period.started_on < today() ? 'date' : 'start')
   const [date, setDate] = useState(today())
   const { err, busy, run } = useSave(onClose, onSaved)
   const checkFormula = (f: Formula) => {
@@ -359,13 +359,14 @@ export function IngredientsForm({ period, brand, onClose, onSaved }: { period: I
             <b>{formula.name}</b><span className="muted">{formula.brand}</span>
             <button type="button" className="link small" onClick={() => { setFormula(null); setPicked(false) }}>{picked ? 'Pick another' : 'Look up a new label'}</button>
           </div>
-          <FormulaCheck formula={formula} onChange={checkFormula} />
+          <FormulaCheck formula={formula} onChange={checkFormula} onUpdate={period.formula && !picked ? (f) => { checkFormula(f); setPicked(true) } : undefined} />
           <DailyCount formula={formula} value={perDay} onChange={setPerDay} />
           {now.dose && <p className="muted small">The dose you typed ({doseText(period)}) {period.formula ? 'follows the count unless you worded it yourself' : 'stays as it is'}.</p>}
           {picked && (
             <div className="field"><label>Taken with these ingredients</label>
               <select aria-label="Taken with these ingredients" value={from} onChange={(e) => setFrom(e.target.value as typeof from)}>
                 <option value="start">Since {fmtDate(period.started_on)}, when this dose started</option><option value="date">Since the bottle changed on…</option></select>
+              {period.formula && <div className="muted xs" style={{ marginTop: 4 }}>{from === 'date' ? 'The label you had stays in your history for the days before this.' : 'This replaces the label you had for the whole period.'}</div>}
               {from === 'date' && <input aria-label="Bottle changed on" style={{ marginTop: 6 }} type="date" max={today()} value={date} onChange={(e) => setDate(e.target.value)} />}</div>
           )}
           <Footer err={err} busy={busy} label="Save" onClose={onClose} onSave={save}

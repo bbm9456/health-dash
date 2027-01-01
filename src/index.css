@@ -1095,6 +1095,9 @@ kbd {
 .formula-check th:nth-child(2), .formula-check th:nth-child(3) { width: 27%; max-width: 112px; }
 .formula-check th:last-child { width: 40px; }
 .formula-check input { width: 100%; min-width: 0; padding: 6px 8px; }
+.label-compare { margin: 10px 0; padding: 12px; border: 1px solid var(--accent); border-radius: 10px; }
+.label-compare .formula-check th:last-child { width: 30%; max-width: none; }
+.label-compare .formula-check td:first-child { padding-left: 12px; }
 .ingredients { margin: 6px 0 12px; }
 .ingredients summary { cursor: pointer; color: var(--accent-ink); }
 .ingredients table { margin-top: 6px; }
