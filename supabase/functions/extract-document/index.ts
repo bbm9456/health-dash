@@ -12,7 +12,9 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 
-const str = { type: ['string', 'null'] }
+// The API rejects a schema with more than 16 fields that can be null. So text fields that are
+// absent come back as "" (turned into null by blankToNull), and only numbers can be null.
+const str = { type: 'string' }
 const num = { type: ['number', 'null'] }
 const SCHEMA = {
   type: 'object',
@@ -45,7 +47,7 @@ const SCHEMA = {
           ref_low: num,
           ref_high: num,
           ref_text: { ...str, description: 'Reference range exactly as printed.' },
-          flag: { ...str, description: 'H, L, or A as printed; null if none.' },
+          flag: { ...str, description: 'H, L, or A as printed; empty if none.' },
           loinc: { ...str, description: 'LOINC code only if printed on the document.' },
           date: { ...str, description: 'YYYY-MM-DD only when this result has a different date from the document date.' },
         },
@@ -66,8 +68,18 @@ const SCHEMA = {
 
 const SYSTEM = `You transcribe medical documents into structured data for the patient's own health record.
 Copy what the document says. Do not interpret, diagnose, or add values that are not printed.
-If a field is not present in the document, return null (or an empty array). Capture every result row, including ones within range.
-Keep each lab's own test names, units and reference ranges exactly as printed, because different labs use different names and ranges.`
+If a text field is not present in the document, return an empty string. If a number is not present, return null. If a list has nothing in it, return an empty array. Capture every result row, including ones within range.
+Keep each lab's own test names, units and reference ranges exactly as printed, because different labs use different names and ranges.
+For a DEXA report, return only the whole-body results of the scan the report is for. Leave out earlier scans shown for comparison, left and right sides, and single regions such as arms or trunk.
+Name these DEXA results as follows, whatever the report calls them: Total Body Fat %, Total Mass, Fat Mass, Lean Mass, VAT Mass, Total BMD, Total T-score, Total Z-score, ALMI, A/G Ratio. Write pounds as "lb".`
+
+/** Absent text comes back as an empty string; the app expects null. */
+const blankToNull = (v: unknown): unknown => {
+  if (typeof v === 'string') return v.trim() === '' ? null : v
+  if (Array.isArray(v)) return v.map(blankToNull)
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, blankToNull(x)]))
+  return v
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
@@ -111,7 +123,11 @@ Deno.serve(async (req) => {
       system: SYSTEM,
       messages: [{ role: 'user', content: [source, { type: 'text', text: `Transcribe this document (${doc.filename}).` }] }],
     })
-    const message = await stream.finalMessage()
+    const message = await stream.finalMessage().catch(async (e) => {
+      const reason = e instanceof Error ? e.message : String(e)
+      await supabase.from('documents').update({ status: 'failed', extraction_error: reason }).eq('id', doc.id)
+      throw e
+    })
 
     const fail = async (msg: string, status = 502) => {
       await supabase.from('documents').update({ status: 'failed', extraction_error: msg }).eq('id', doc.id)
@@ -122,7 +138,7 @@ Deno.serve(async (req) => {
     const text = message.content.find((b) => b.type === 'text')
     if (!text || text.type !== 'text') return await fail('No data came back from the reader.')
     let extracted: unknown
-    try { extracted = JSON.parse(text.text) } catch { return await fail('The reader returned data that could not be parsed.') }
+    try { extracted = blankToNull(JSON.parse(text.text)) } catch { return await fail('The reader returned data that could not be parsed.') }
 
     await supabase.from('documents').update({ status: 'needs_review', extracted }).eq('id', doc.id)
     return json({ extracted })
