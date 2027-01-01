@@ -19,12 +19,12 @@ const num = { type: ['number', 'null'] }
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['document_type', 'date', 'title', 'lab_provider', 'practitioner', 'facility', 'summary', 'findings', 'impression', 'imaging_modality', 'body_part', 'results', 'variants'],
+  required: ['document_type', 'date', 'title', 'lab_provider', 'practitioner', 'facility', 'summary', 'findings', 'impression', 'imaging_modality', 'body_part', 'results', 'dexa_regions', 'variants'],
   properties: {
     document_type: { type: 'string', enum: ['lab_report', 'dexa', 'imaging_report', 'visit_note', 'genetic_report', 'other'] },
     date: { ...str, description: 'Collection, scan or visit date as YYYY-MM-DD. Not the report-printed date when a collection date exists.' },
     title: { type: 'string', description: 'Short title, e.g. "Lipid panel and CMP", "MRI left knee", "Cardiology follow-up".' },
-    lab_provider: { ...str, description: 'Lab company that ran the tests, e.g. Labcorp, Quest Diagnostics.' },
+    lab_provider: { ...str, description: 'Lab company that ran the tests, e.g. Labcorp, Quest Diagnostics. For a DEXA report, the scan company, e.g. BodySpec.' },
     practitioner: { ...str, description: 'Ordering or treating clinician name.' },
     facility: { ...str, description: 'Clinic, hospital or imaging center where it was done.' },
     summary: { ...str, description: 'Visit notes, reason for exam, plan. Plain text.' },
@@ -34,7 +34,7 @@ const SCHEMA = {
     body_part: { ...str, description: 'Body part imaged. Imaging reports only.' },
     results: {
       type: 'array',
-      description: 'Every measured result: each lab analyte, each DEXA metric (total body fat %, lean mass, fat mass, VAT mass, BMD, T-score, Z-score, ALMI, A/G ratio), vitals.',
+      description: 'Every measured result: each lab analyte, each whole-body DEXA metric, vitals.',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -50,6 +50,28 @@ const SCHEMA = {
           flag: { ...str, description: 'H, L, or A as printed; empty if none.' },
           loinc: { ...str, description: 'LOINC code only if printed on the document.' },
           date: { ...str, description: 'YYYY-MM-DD only when this result has a different date from the document date.' },
+        },
+      },
+    },
+    dexa_regions: {
+      type: 'array',
+      description: 'DEXA reports only, otherwise empty. One entry for each body region the report gives numbers for.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['region', 'mass_unit', 'fat_mass', 'lean_mass', 'bone_mass', 'total_mass', 'fat_pct', 'bmd_g_cm2', 'bone_area_cm2', 'volume', 'volume_unit'],
+        properties: {
+          region: { type: 'string', enum: ['total', 'arms', 'l_arm', 'r_arm', 'legs', 'l_leg', 'r_leg', 'trunk', 'android', 'gynoid', 'visceral'] },
+          mass_unit: { type: 'string', enum: ['lb', 'kg', 'g'], description: 'Unit that all masses in this entry are in.' },
+          fat_mass: num,
+          lean_mass: { ...num, description: 'Lean tissue without bone.' },
+          bone_mass: { ...num, description: 'Bone mineral content (BMC).' },
+          total_mass: num,
+          fat_pct: { ...num, description: 'Fat as a share of total mass including bone. If the report prints two slightly different fat percentages for a region, use the lower one.' },
+          bmd_g_cm2: num,
+          bone_area_cm2: num,
+          volume: { ...num, description: 'Visceral fat only.' },
+          volume_unit: { type: 'string', enum: ['cm3', 'in3'] },
         },
       },
     },
@@ -70,8 +92,10 @@ const SYSTEM = `You transcribe medical documents into structured data for the pa
 Copy what the document says. Do not interpret, diagnose, or add values that are not printed.
 If a text field is not present in the document, return an empty string. If a number is not present, return null. If a list has nothing in it, return an empty array. Capture every result row, including ones within range.
 Keep each lab's own test names, units and reference ranges exactly as printed, because different labs use different names and ranges.
-For a DEXA report, return only the whole-body results of the scan the report is for. Leave out earlier scans shown for comparison, left and right sides, and single regions such as arms or trunk.
-Name these DEXA results as follows, whatever the report calls them: Total Body Fat %, Total Mass, Fat Mass, Lean Mass, VAT Mass, Total BMD, Total T-score, Total Z-score, ALMI, A/G Ratio. Write pounds as "lb".`
+For a DEXA report, return only the scan the report is for, and leave out earlier scans shown for comparison.
+Put whole-body results in results, and every body region (whole body, arms, legs, each side, trunk, android, gynoid, visceral fat) in dexa_regions, gathering each region's numbers from all pages. Copy masses in the unit printed.
+Also put in results the numbers that have no place in dexa_regions, such as resting metabolic rate and the bone density of the head, ribs, spine and pelvis ("Ribs BMD").
+Name the whole-body DEXA results as follows, whatever the report calls them: Total Body Fat %, Total Mass, Fat Mass, Lean Mass, VAT Mass, Total BMD, Total T-score, Total Z-score, ALMI, A/G Ratio. Write pounds as "lb".`
 
 /** Absent text comes back as an empty string; the app expects null. */
 const blankToNull = (v: unknown): unknown => {
