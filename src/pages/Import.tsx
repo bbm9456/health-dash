@@ -6,6 +6,7 @@ import { fetchMeasurements, supabase } from '../lib/supabase'
 import { fmtDate, today, useApp } from '../lib/app'
 import { normName, parseNumber, parseRange, toCanonical, toISODate } from '../lib/match'
 import { familyOf } from '../lib/series'
+import { partsMismatch, REGION_LABELS, toRegions, type RegionValues } from '../lib/dexaImport'
 import { CATEGORY_LABELS, EVENT_LABELS, type EventType, type Measurement } from '../lib/types'
 
 interface Row {
@@ -17,7 +18,7 @@ interface Row {
 interface Draft {
   source: string; documentId: string | null; eventType: EventType; date: string; title: string; lab: string
   practitioner: string; facility: string; summary: string; findings: string; impression: string
-  modality: string; bodyPart: string; rows: Row[]
+  modality: string; bodyPart: string; rows: Row[]; regions: RegionValues[]
   variants: { gene: string | null; rsid: string | null; genotype: string | null; significance: string | null; interpretation: string | null }[]
 }
 type Grid = unknown[][]
@@ -25,6 +26,10 @@ type Grid = unknown[][]
 const DOC_TO_EVENT: Record<string, EventType> = {
   lab_report: 'lab_draw', dexa: 'dexa', imaging_report: 'imaging', visit_note: 'visit', genetic_report: 'genetic_test', other: 'other',
 }
+const REGION_COLS: [keyof Omit<RegionValues, 'region'>, string][] = [
+  ['fat_pct', 'Fat %'], ['fat_lb', 'Fat (lb)'], ['lean_lb', 'Lean (lb)'], ['bone_lb', 'Bone (lb)'], ['total_lb', 'Total (lb)'],
+  ['bmd_g_cm2', 'Bone density (g/cm²)'], ['volume_cm3', 'Volume (cm³)'],
+]
 const guess = (headers: string[], re: RegExp) => headers.findIndex((h) => re.test(h))
 
 export function ImportPage() {
@@ -35,6 +40,7 @@ export function ImportPage() {
   const [err, setErr] = useState('')
   const [done, setDone] = useState('')
   const [existing, setExisting] = useState<Measurement[]>([])
+  const [scanDates, setScanDates] = useState<string[]>([])
   const [book, setBook] = useState<{ name: string; sheets: Record<string, Grid> } | null>(null)
   const [sheet, setSheet] = useState('')
   const [layout, setLayout] = useState<'long' | 'wide'>('long')
@@ -44,6 +50,8 @@ export function ImportPage() {
   useEffect(() => {
     if (!person) return
     void fetchMeasurements(person.id).then(setExisting)
+    void supabase.from('events').select('occurred_on').eq('person_id', person.id).eq('event_type', 'dexa')
+      .then(({ data }) => setScanDates((data ?? []).map((e) => e.occurred_on as string)))
   }, [person, done])
 
   const dupeKey = (date: string, name: string, value: number | null) => `${date}|${normName(name)}|${value}`
@@ -95,7 +103,7 @@ export function ImportPage() {
       setDraft({
         source: file.name, documentId: doc.id, eventType: DOC_TO_EVENT[x.document_type] ?? 'other', date, title: x.title ?? file.name, lab,
         practitioner: x.practitioner ?? '', facility: x.facility ?? '', summary: x.summary ?? '', findings: x.findings ?? '', impression: x.impression ?? '',
-        modality: x.imaging_modality ?? '', bodyPart: x.body_part ?? '', variants: x.variants ?? [],
+        modality: x.imaging_modality ?? '', bodyPart: x.body_part ?? '', variants: x.variants ?? [], regions: toRegions(x.dexa_regions ?? []),
         rows: (x.results ?? []).map((r: Record<string, never>) => mkRow({
           name: r.name, date: toISODate(r.date) ?? date, value: r.value, valueText: r.value_text, unit: r.unit ?? '',
           refLow: r.ref_low, refHigh: r.ref_high, refText: r.ref_text, flag: r.flag, loinc: r.loinc,
@@ -105,7 +113,7 @@ export function ImportPage() {
   }
   const blankDraft = (source: string, documentId: string | null): Draft => ({
     source, documentId, eventType: 'lab_draw', date: today(), title: '', lab: '', practitioner: '', facility: '',
-    summary: '', findings: '', impression: '', modality: '', bodyPart: '', rows: [], variants: [],
+    summary: '', findings: '', impression: '', modality: '', bodyPart: '', rows: [], variants: [], regions: [],
   })
 
   const grid = book ? book.sheets[sheet] ?? [] : []
@@ -169,6 +177,8 @@ export function ImportPage() {
   }
 
   const setRow = (i: number, patch: Partial<Row>) => setDraft((d) => d && { ...d, rows: d.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) })
+  const setRegion = (i: number, patch: Partial<RegionValues>) => setDraft((d) => d && { ...d, regions: d.regions.map((r, k) => (k === i ? { ...r, ...patch } : r)) })
+  const regions = draft?.eventType === 'dexa' ? draft.regions : []
   const included = draft?.rows.filter((r) => r.include) ?? []
   const unmatched = included.filter((r) => !r.biomarkerId).length
 
@@ -202,7 +212,7 @@ export function ImportPage() {
       const bmById = new Map(biomarkers.map((b) => [b.id, b]))
 
       const dates = [...new Set(included.map((r) => r.date))]
-      if (!dates.length) dates.push(draft.date)
+      if (!dates.length || (regions.length && !dates.includes(draft.date))) dates.push(draft.date)
       const eventIds = new Map<string, string>()
       for (const d of dates) {
         const main = d === draft.date || dates.length === 1
@@ -231,6 +241,11 @@ export function ImportPage() {
       })
       if (meas.length) { const { error } = await supabase.from('measurements').insert(meas); if (error) throw error }
 
+      if (regions.length) {
+        const { error } = await supabase.from('dexa_regions').insert(regions.map((r) => ({ ...r, person_id: person.id, event_id: eventIds.get(draft.date) })))
+        if (error) throw error
+      }
+
       const isSplit = (id: string) => { const f = biomarkers.find((b) => b.id === id); return !!f && biomarkers.some((b) => b.id !== id && familyOf(b) === familyOf(f)) }
       const learned = new Map<string, { biomarker_id: string; alias: string; lab_provider: string | null; household_id: string }>()
       for (const r of included) {
@@ -247,7 +262,7 @@ export function ImportPage() {
       }
       if (draft.documentId) await supabase.from('documents').update({ status: 'imported' }).eq('id', draft.documentId)
       await reload()
-      setDone(`Saved ${meas.length} result${meas.length === 1 ? '' : 's'}${draft.variants.length ? `, ${draft.variants.length} genetic findings` : ''} and ${dates.length} timeline event${dates.length === 1 ? '' : 's'} for ${person.display_name}.`)
+      setDone(`Saved ${meas.length} result${meas.length === 1 ? '' : 's'}${regions.length ? `, ${regions.length} body regions` : ''}${draft.variants.length ? `, ${draft.variants.length} genetic findings` : ''} and ${dates.length} timeline event${dates.length === 1 ? '' : 's'} for ${person.display_name}.`)
       setDraft(null)
     } catch (e) { setErr((e as Error).message) } finally { setBusy('') }
   }
@@ -342,6 +357,12 @@ export function ImportPage() {
               <div className="field"><label>Doctor</label><input list="pracs" value={draft.practitioner} onChange={(e) => setDraft({ ...draft, practitioner: e.target.value })} /><datalist id="pracs">{practitioners.map((p) => <option key={p.id} value={p.name} />)}</datalist></div>
               <div className="field"><label>Facility</label><input list="facs" value={draft.facility} onChange={(e) => setDraft({ ...draft, facility: e.target.value })} /><datalist id="facs">{facilities.map((p) => <option key={p.id} value={p.name} />)}</datalist></div>
             </div>
+            {draft.eventType === 'dexa' && scanDates.includes(draft.date) && (
+              <div className="row small" style={{ margin: '0 0 12px', gap: 8 }}>
+                <span className="badge badge-warning"><AlertCircle size={12} /> Already saved</span>
+                <span className="muted">{person.display_name} already has a DEXA scan on {fmtDate(draft.date)}. Saving this adds a second one.</span>
+              </div>
+            )}
             {draft.eventType === 'imaging' && <div className="grid2">
               <div className="field"><label>Imaging type</label><input value={draft.modality} onChange={(e) => setDraft({ ...draft, modality: e.target.value })} /></div>
               <div className="field"><label>Body part</label><input value={draft.bodyPart} onChange={(e) => setDraft({ ...draft, bodyPart: e.target.value })} /></div></div>}
@@ -394,13 +415,34 @@ export function ImportPage() {
                 </table>
               </div>
             )}
+            {regions.length > 0 && <>
+              <h2 style={{ margin: '22px 0 4px' }}>Body regions ({regions.length})</h2>
+              <p className="muted small" style={{ margin: '0 0 10px' }}>These go to the Body scans page. Fat % is the share of total weight, including bone.</p>
+              <div style={{ overflowX: 'auto' }}>
+                <table>
+                  <thead><tr><th>Region</th>{REGION_COLS.map(([k, l]) => <th key={k}>{l}</th>)}</tr></thead>
+                  <tbody>
+                    {draft.regions.map((r, i) => (
+                      <tr key={r.region}>
+                        <td style={{ minWidth: 130 }}>{REGION_LABELS[r.region]}
+                          {partsMismatch(r) && <div className="xs" style={{ marginTop: 2, color: 'var(--warning-ink)' }}>Fat, lean and bone don't add up to the total</div>}</td>
+                        {REGION_COLS.map(([k, l]) => (
+                          <td key={k} style={{ minWidth: 84 }}><input className="num" type="number" step="any" aria-label={`${REGION_LABELS[r.region]} ${l}`} value={r[k] ?? ''}
+                            onChange={(e) => setRegion(i, { [k]: e.target.value === '' ? null : Number(e.target.value) })} /></td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>}
             {draft.variants.length > 0 && <p className="small" style={{ marginTop: 10 }}>{draft.variants.length} genetic finding{draft.variants.length === 1 ? '' : 's'} will be added to the Genetics page: {draft.variants.slice(0, 8).map((v) => v.gene ?? v.rsid).join(', ')}</p>}
             {err && <div className="err">{err}</div>}
           </div>
 
           <div className="sticky-bar">
             <div className="small muted">
-              Ready to save <b style={{ color: 'var(--ink)' }}>{included.length}</b> result{included.length === 1 ? '' : 's'} for <b style={{ color: 'var(--ink)' }}>{person.display_name}</b>
+              Ready to save <b style={{ color: 'var(--ink)' }}>{included.length}</b> result{included.length === 1 ? '' : 's'}{regions.length ? ` and ${regions.length} body regions` : ''} for <b style={{ color: 'var(--ink)' }}>{person.display_name}</b>
             </div>
             <div className="row">
               <button type="button" onClick={() => { setDraft(null); setErr('') }}>Discard</button>
