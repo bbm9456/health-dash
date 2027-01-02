@@ -1,3 +1,4 @@
+import { getEvents, getInterventions, getReviewRows, invalidatePerson } from './cache'
 import { doseText, groupPeriods, isMed, isOngoing } from './interventions'
 import { fmtDate } from './app'
 import { supabase } from './supabase'
@@ -89,21 +90,10 @@ export function reviewItems(rows: ReviewRow[], interventions: Intervention[], ev
   return out
 }
 
-const PAGE = 1000
-/** Reads a whole table for one person. Supabase returns at most 1000 rows per request. */
-async function fetchAll<T>(table: string, personId: string): Promise<T[]> {
-  const out: T[] = []
-  for (;;) {
-    const { data, error } = await supabase.from(table).select('*').eq('person_id', personId).order('id').range(out.length, out.length + PAGE - 1)
-    if (error) throw error
-    out.push(...((data ?? []) as T[]))
-    if (!data || data.length < PAGE) return out
-  }
-}
-
-export async function fetchReview(personId: string) {
+export async function fetchReview(personId: string, force = false) {
+  if (force) invalidatePerson(personId, 'review_items', 'interventions', 'events')
   const [rows, interventions, events] = await Promise.all([
-    fetchAll<ReviewRow>('review_items', personId), fetchAll<Intervention>('interventions', personId), fetchAll<HealthEvent>('events', personId),
+    getReviewRows<ReviewRow>(personId), getInterventions(personId), getEvents(personId),
   ])
   return { rows, interventions, events }
 }

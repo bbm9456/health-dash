@@ -1,23 +1,16 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { fmtDate, today } from '../lib/app'
+import { t, useChartWidth } from '../lib/charts'
 import { doseText, isOngoing, kindColor } from '../lib/interventions'
 import type { Intervention } from '../lib/types'
-import { t } from './SeriesChart'
 
 const ROW = 30, TOP = 26, R = 16, STUB = 18
 
 /** One row per supplement, one bar per period at a dose. A gap means it was paused. */
 export function HistoryChart({ rows, from, onSelect }: { rows: Intervention[][]; from: string; onSelect: (i: Intervention) => void }) {
-  const wrap = useRef<HTMLDivElement>(null)
-  const [w, setW] = useState(900)
+  const [wrap, w] = useChartWidth(900, 320)
   const [tip, setTip] = useState<{ x: number; y: number; i: Intervention } | null>(null)
   const [hoverRow, setHoverRow] = useState<number | null>(null)
-  useLayoutEffect(() => {
-    if (!wrap.current) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(320, e.contentRect.width)))
-    ro.observe(wrap.current)
-    return () => ro.disconnect()
-  }, [])
   const L = Math.min(196, w * 0.35)
   const x0 = t(from), x1 = t(today())
   const X = (v: number) => L + ((Math.min(x1, Math.max(x0, v)) - x0) / (x1 - x0 || 1)) * (w - L - R)

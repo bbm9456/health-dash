@@ -1,5 +1,4 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useLocation } from 'react-router-dom'
 import { today, useApp } from './app'
 import { fetchReview, reviewItems, type ReviewItem, type ReviewRow } from './review'
 
@@ -8,6 +7,7 @@ interface ReviewState {
   open: ReviewItem[]       // to answer now
   done: ReviewRow[]        // answered or dismissed, newest first
   recordIds: Set<string>   // events and interventions with something to answer now
+  byRecordId: Map<string, ReviewItem[]>
   loaded: boolean; failed: boolean
   refresh: () => Promise<void>
 }
@@ -21,32 +21,47 @@ export const useReview = () => {
 export function ReviewProvider({ children }: { children: ReactNode }) {
   const { person } = useApp()
   const personId = person?.id
-  const { pathname } = useLocation()
   const [data, setData] = useState<{ personId: string } & Awaited<ReturnType<typeof fetchReview>> | null>(null)
   const [failed, setFailed] = useState(false)
   const latest = useRef(0)
 
-  const refresh = useCallback(async () => {
+  const load = useCallback(async (force: boolean) => {
     if (!personId) return
     const request = ++latest.current
     try {
-      const next = await fetchReview(personId)
+      const next = await fetchReview(personId, force)
       if (request === latest.current) { setData({ personId, ...next }); setFailed(false) }
     } catch {
       if (request === latest.current) setFailed(true)
     }
   }, [personId])
-  // Records are edited on several pages, so the list is read again on each page change.
-  useEffect(() => { void refresh() }, [refresh, pathname])
+
+  const refresh = useCallback(() => load(true), [load])
+
+  useEffect(() => {
+    let active = true
+    const run = async () => { if (active) await load(false) }
+    void run()
+    return () => { active = false }
+  }, [load])
 
   const current = data?.personId === personId ? data : null
   const value = useMemo<ReviewState>(() => {
     const items = current ? reviewItems(current.rows, current.interventions, current.events, today()) : []
     const open = items.filter((i) => !i.later)
+    const byRecordId = new Map<string, ReviewItem[]>()
+    for (const item of open) {
+      const rid = item.intervention?.id ?? item.event?.id
+      if (!rid) continue
+      const arr = byRecordId.get(rid)
+      if (arr) arr.push(item)
+      else byRecordId.set(rid, [item])
+    }
     return {
       items, open, refresh, failed, loaded: !!current,
       done: (current?.rows ?? []).filter((r) => r.status === 'answered' || r.status === 'unknowable').sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
-      recordIds: new Set(open.flatMap((i) => i.intervention?.id ?? i.event?.id ?? [])),
+      recordIds: new Set(byRecordId.keys()),
+      byRecordId,
     }
   }, [current, failed, refresh])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

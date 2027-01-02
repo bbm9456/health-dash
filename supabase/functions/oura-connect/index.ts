@@ -41,7 +41,9 @@ Deno.serve(async (req) => {
     if (userErr || !userData.user) return jsonResponse({ error: 'Not signed in' }, 401)
     const userId = userData.user.id
 
-    const body = (await req.json()) as Record<string, unknown>
+    const rawBody = await req.json().catch(() => null)
+    if (!rawBody || typeof rawBody !== 'object') return jsonResponse({ error: 'Invalid JSON body.' }, 400)
+    const body = rawBody as Record<string, unknown>
     const action = typeof body.action === 'string' ? body.action : ''
     const sql = getDb()
 
@@ -53,6 +55,14 @@ Deno.serve(async (req) => {
     }
 
     const requireAdmin = async () => {
+      const allowlist = (Deno.env.get('OURA_ADMIN_USER_IDS') ?? '')
+        .split(',').map((s) => s.trim()).filter(Boolean)
+      if (allowlist.length > 0) {
+        if (!allowlist.includes(userId)) {
+          throw Object.assign(new Error('Only designated app admins can manage webhooks.'), { status: 403 })
+        }
+        return
+      }
       const { data: isAdmin, error } = await supabase.rpc('is_household_admin')
       if (error || !isAdmin) throw Object.assign(new Error('Only household admins can manage webhooks.'), { status: 403 })
     }
@@ -60,8 +70,12 @@ Deno.serve(async (req) => {
     // 1. Start OAuth flow: mint server-side CSRF state and return Oura authorize URL
     if (action === 'start') {
       const personId = await requireEditPerson(body.person_id)
-      const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri : ''
-      if (!redirectUri || !/^https?:\/\//.test(redirectUri)) {
+      const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : ''
+      const allowedUris = (Deno.env.get('OURA_ALLOWED_REDIRECT_URIS') ?? '')
+        .split(',').map((s) => s.trim()).filter(Boolean)
+      const validFormat = /^https:\/\/[^/\s]+\/oura\/callback$/.test(redirectUri)
+        || /^http:\/\/localhost:\d+\/oura\/callback$/.test(redirectUri)
+      if (!redirectUri || !validFormat || (allowedUris.length > 0 && !allowedUris.includes(redirectUri))) {
         return jsonResponse({ error: 'A valid redirect_uri is required.' }, 400)
       }
 
@@ -92,10 +106,10 @@ Deno.serve(async (req) => {
 
       const [pending] = await sql<{ person_id: string; user_id: string; redirect_uri: string }[]>`
         delete from private.oura_oauth_states
-        where state = ${state} and expires_at > now()
+        where state = ${state} and user_id = ${userId} and expires_at > now()
         returning person_id, user_id, redirect_uri
       `
-      if (!pending || pending.user_id !== userId) {
+      if (!pending) {
         return jsonResponse({ error: 'OAuth session expired or did not match your login. Please try connecting again.' }, 400)
       }
 
@@ -174,8 +188,14 @@ Deno.serve(async (req) => {
         const startDate = shiftDaysIso(endDate, -90)
         const sync = await syncOuraRange(sql, personId, startDate, endDate, false)
 
-        const reachedFloor = startDate <= '2018-01-01'
-        const completed = reachedFloor
+        if (sync.transientFailures > 0) {
+          return jsonResponse({
+            error: 'Some Oura endpoints temporarily failed during backfill. Please retry to avoid skipping history.',
+            sync,
+          }, 502)
+        }
+
+        const completed = startDate <= '2018-01-01'
         await sql`
           update public.oura_connections
           set backfill_oldest_day = ${startDate},
@@ -253,7 +273,7 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: `Unknown action: ${action}` }, 400)
   } catch (err) {
     const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 500
-    const msg = err instanceof Error ? err.message : 'Unexpected error'
+    const msg = status < 500 && err instanceof Error ? err.message : 'Could not complete Oura request.'
     console.error('oura-connect error:', err)
     return jsonResponse({ error: msg }, status)
   }

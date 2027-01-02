@@ -39,15 +39,50 @@ export const SCHEMA = {
 export const answer = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 export const fail = (error: string, status: number) => answer({ error }, status)
 
-/** True if the caller is signed in and can see at least one person's record. */
-export async function allowed(auth: string) {
+const RATE_WINDOW_MS = 10 * 60_000
+const RATE_MAX = 20
+const rateBuckets = new Map<string, number[]>()
+
+function withinRateLimit(userId: string): boolean {
+  const now = Date.now()
+  const recent = (rateBuckets.get(userId) ?? []).filter((ts) => now - ts < RATE_WINDOW_MS)
+  if (recent.length >= RATE_MAX) { rateBuckets.set(userId, recent); return false }
+  recent.push(now)
+  rateBuckets.set(userId, recent)
+  return true
+}
+
+/**
+ * Verifies the caller is signed in and holds edit access to at least one person's record,
+ * blocking read-only viewers and applying per-user rate limiting.
+ */
+export async function allowed(auth: string): Promise<'ok' | 'unauthorized' | 'forbidden' | 'rate_limited'> {
+  if (!auth.startsWith('Bearer ')) return 'unauthorized'
   const url = process.env.VITE_SUPABASE_URL, key = process.env.VITE_SUPABASE_PUBLISHABLE_KEY
   if (!url || !key) throw new Error('Supabase settings are missing')
   const headers = { Authorization: auth, apikey: key }
-  const user = await fetch(`${url}/auth/v1/user`, { headers })
-  if (!user.ok) return false
-  const people = await fetch(`${url}/rest/v1/people?select=id&limit=1`, { headers })
-  return people.ok && ((await people.json()) as unknown[]).length > 0
+  const userRes = await fetch(`${url}/auth/v1/user`, { headers, signal: AbortSignal.timeout(10_000) })
+  if (!userRes.ok) return 'unauthorized'
+  const user = await userRes.json() as { id?: string }
+  if (!user?.id) return 'unauthorized'
+  if (!withinRateLimit(user.id)) return 'rate_limited'
+
+  const peopleRes = await fetch(`${url}/rest/v1/people?select=id&limit=20`, { headers, signal: AbortSignal.timeout(10_000) })
+  if (!peopleRes.ok) return 'forbidden'
+  const people = await peopleRes.json() as { id: string }[]
+  if (!people.length) return 'forbidden'
+
+  // Confirm edit access on at least one accessible profile (blocks read-only viewers).
+  const checks = await Promise.all(people.map(async (p) => {
+    const r = await fetch(`${url}/rest/v1/rpc/can_edit_person`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_person: p.id }),
+      signal: AbortSignal.timeout(10_000),
+    })
+    return r.ok && (await r.json()) === true
+  }))
+  return checks.some(Boolean) ? 'ok' : 'forbidden'
 }
 
 

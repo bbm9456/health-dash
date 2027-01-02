@@ -58,8 +58,10 @@ export const OURA_DATE_ENDPOINTS = [
   'sleep_time',
 ] as const
 
+const ALLOWED_ORIGIN = Deno.env.get('APP_ORIGIN') || '*'
+
 export const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 }
@@ -85,12 +87,17 @@ export function getDb(): postgres.Sql {
 let _aesKey: Promise<CryptoKey> | null = null
 function getAesKey(): Promise<CryptoKey> {
   if (!_aesKey) {
-    const rawSecret = Deno.env.get('OURA_TOKEN_ENCRYPTION_KEY') || Deno.env.get('OURA_CLIENT_SECRET')
-    if (!rawSecret) throw new Error('Missing OURA_TOKEN_ENCRYPTION_KEY (or OURA_CLIENT_SECRET) secret')
+    const dedicated = Deno.env.get('OURA_TOKEN_ENCRYPTION_KEY')
+    const rawSecret = dedicated || Deno.env.get('OURA_CLIENT_SECRET')
+    if (!rawSecret) throw new Error('Missing OURA_TOKEN_ENCRYPTION_KEY secret')
+    if (!dedicated) console.warn('OURA_TOKEN_ENCRYPTION_KEY is unset; falling back to OURA_CLIENT_SECRET. Set a dedicated encryption key so client secret rotation does not invalidate stored tokens.')
     _aesKey = (async () => {
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`health-dash-oura:${rawSecret}`))
       return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
-    })()
+    })().catch((err) => {
+      _aesKey = null
+      throw err
+    })
   }
   return _aesKey
 }
@@ -108,33 +115,40 @@ function fromBase64(b64: string): Uint8Array {
   return out
 }
 
-export async function encryptSecret(plaintext: string): Promise<string> {
+async function encryptSecret(plaintext: string): Promise<string> {
   const key = await getAesKey()
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext))
   return `v1:${toBase64(iv)}:${toBase64(new Uint8Array(ct))}`
 }
 
-export async function decryptSecret(encoded: string): Promise<string> {
-  const [ver, ivB64, ctB64] = encoded.split(':')
-  if (ver !== 'v1' || !ivB64 || !ctB64) throw new Error('Invalid encrypted token format')
+async function decryptSecret(encoded: string): Promise<string> {
+  const parts = encoded.split(':')
+  if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1] || !parts[2]) throw new Error('Invalid encrypted token format')
   const key = await getAesKey()
-  const iv = fromBase64(ivB64)
-  const ct = fromBase64(ctB64)
+  const iv = fromBase64(parts[1])
+  if (iv.length !== 12) throw new Error('Invalid encrypted token IV length')
+  const ct = fromBase64(parts[2])
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)
   return new TextDecoder().decode(pt)
 }
 
 // ---------- Constant-time comparison & Oura webhook HMAC-SHA256 verification ----------
-export function timingSafeEqualStr(a: string, b: string): boolean {
+/** Compares SHA-256 digests in constant time so input byte length is never leaked. */
+export async function timingSafeEqualStr(a: string, b: string): Promise<boolean> {
   const enc = new TextEncoder()
-  const ab = enc.encode(a)
-  const bb = enc.encode(b)
-  if (ab.length !== bb.length) return false
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ])
+  const ab = new Uint8Array(ha)
+  const bb = new Uint8Array(hb)
   let diff = 0
   for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i]
   return diff === 0
 }
+
+const WEBHOOK_MAX_SKEW_SECONDS = 300
 
 export async function verifyOuraWebhookSignature(
   rawBody: string,
@@ -143,6 +157,10 @@ export async function verifyOuraWebhookSignature(
   clientSecret: string,
 ): Promise<boolean> {
   if (!signature || !timestamp || !clientSecret) return false
+  const ts = Number(timestamp)
+  if (!Number.isFinite(ts) || Math.abs(Math.floor(Date.now() / 1000) - ts) > WEBHOOK_MAX_SKEW_SECONDS) {
+    return false
+  }
   const key = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(clientSecret),
@@ -152,7 +170,7 @@ export async function verifyOuraWebhookSignature(
   )
   const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(timestamp + rawBody))
   const expected = [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()
-  return timingSafeEqualStr(expected, signature.toUpperCase())
+  return await timingSafeEqualStr(expected, signature.toUpperCase())
 }
 
 // ---------- OAuth token exchange & serialized single-use refresh ----------
@@ -186,6 +204,7 @@ export async function exchangeOAuthCode(code: string, redirectUri: string): Prom
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
+    signal: AbortSignal.timeout(15_000),
   })
   const text = await res.text()
   if (!res.ok) throw new Error(`Oura token exchange failed (${res.status}): ${text}`)
@@ -197,14 +216,13 @@ export async function storeTokens(sql: postgres.Sql, personId: string, tok: Oura
   const refreshEnc = await encryptSecret(tok.refresh_token)
   const expiresAt = new Date(Date.now() + Math.max(60, tok.expires_in - 60) * 1000)
   await sql`
-    insert into private.oura_tokens (person_id, access_token_enc, refresh_token_enc, expires_at, token_version, refresh_locked_until)
-    values (${personId}, ${accessEnc}, ${refreshEnc}, ${expiresAt}, 1, null)
+    insert into private.oura_tokens (person_id, access_token_enc, refresh_token_enc, expires_at, token_version)
+    values (${personId}, ${accessEnc}, ${refreshEnc}, ${expiresAt}, 1)
     on conflict (person_id) do update set
       access_token_enc = excluded.access_token_enc,
       refresh_token_enc = excluded.refresh_token_enc,
       expires_at = excluded.expires_at,
-      token_version = private.oura_tokens.token_version + 1,
-      refresh_locked_until = null
+      token_version = private.oura_tokens.token_version + 1
   `
 }
 
@@ -227,7 +245,7 @@ export async function getValidAccessToken(
   }
 
   // Serialize single-use refresh token rotation per person
-  return await sql.begin(async (tx) => {
+  const result = await sql.begin(async (tx) => {
     const [locked] = await tx<{ access_token_enc: string; refresh_token_enc: string; expires_at: Date }[]>`
       select access_token_enc, refresh_token_enc, expires_at
       from private.oura_tokens
@@ -237,7 +255,7 @@ export async function getValidAccessToken(
     if (!locked) throw new Error('Oura is not connected for this person')
     // Another worker may have already refreshed while we waited for the lock.
     if (locked.expires_at.getTime() > Date.now() + minTtlSeconds * 1000) {
-      return await decryptSecret(locked.access_token_enc)
+      return { ok: true as const, token: await decryptSecret(locked.access_token_enc) }
     }
 
     const { clientId, clientSecret } = getOuraCredentials()
@@ -252,17 +270,11 @@ export async function getValidAccessToken(
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
+      signal: AbortSignal.timeout(15_000),
     })
     const text = await res.text()
     if (!res.ok) {
-      if (res.status === 400 || res.status === 401) {
-        await tx`
-          update public.oura_connections
-          set status = 'reconnect_needed', last_error = ${`Token refresh rejected (${res.status}). Please reconnect Oura.`}
-          where person_id = ${personId}
-        `
-      }
-      throw new Error(`Oura token refresh failed (${res.status}): ${text}`)
+      return { ok: false as const, status: res.status, text }
     }
     const fresh = JSON.parse(text) as OuraTokenResponse
     const accessEnc = await encryptSecret(fresh.access_token)
@@ -273,12 +285,25 @@ export async function getValidAccessToken(
       set access_token_enc = ${accessEnc},
           refresh_token_enc = ${refreshEnc},
           expires_at = ${expiresAt},
-          token_version = token_version + 1,
-          refresh_locked_until = null
+          token_version = token_version + 1
       where person_id = ${personId}
     `
-    return fresh.access_token
+    return { ok: true as const, token: fresh.access_token }
   })
+
+  if (!result.ok) {
+    // Commit reconnect_needed outside the rolled-back/completed refresh transaction so it persists.
+    if (result.status === 400 || result.status === 401) {
+      await sql`
+        update public.oura_connections
+        set status = 'reconnect_needed', last_error = ${`Token refresh rejected (${result.status}). Please reconnect Oura.`}
+        where person_id = ${personId}
+      `
+    }
+    throw new Error(`Oura token refresh failed (${result.status}): ${result.text}`)
+  }
+
+  return result.token
 }
 
 // ---------- Oura v2 HTTP helpers ----------
@@ -290,15 +315,36 @@ export interface OuraFetchResult<T = Record<string, unknown>> {
 }
 
 async function fetchWithRetry(url: string, headers: Record<string, string>, maxAttempts = 3): Promise<Response> {
+  let lastErr: unknown
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await fetch(url, { headers })
-    if (res.status !== 429 && res.status < 500) return res
-    if (attempt === maxAttempts) return res
-    const retryAfter = Number(res.headers.get('retry-after'))
-    const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 8000) : attempt * 1200
-    await new Promise((r) => setTimeout(r, delayMs))
+    try {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) })
+      if (res.status !== 429 && res.status < 500) return res
+      if (attempt === maxAttempts) return res
+      const retryAfter = Number(res.headers.get('retry-after'))
+      await res.body?.cancel().catch(() => {})
+      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 8000) : attempt * 1200
+      await new Promise((r) => setTimeout(r, delayMs))
+    } catch (err) {
+      lastErr = err
+      if (attempt === maxAttempts) throw err
+      await new Promise((r) => setTimeout(r, attempt * 1200))
+    }
   }
-  throw new Error('Unreachable')
+  throw lastErr ?? new Error('Unreachable')
+}
+
+async function mapPool<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++
+      results[idx] = await fn(items[idx])
+    }
+  })
+  await Promise.all(workers)
+  return results
 }
 
 export async function fetchOuraPersonalInfo(accessToken: string): Promise<Record<string, unknown> | null> {
@@ -574,6 +620,47 @@ async function getWearableBiomarkerMap(sql: postgres.Sql): Promise<Map<string, s
   return map
 }
 
+const SLEEP_DAILY_SLUGS = [
+  'oura_hrv', 'oura_lowest_hr', 'oura_avg_sleep_hr', 'oura_sleep_duration', 'oura_deep_sleep',
+  'oura_rem_sleep', 'oura_light_sleep', 'oura_awake_time', 'oura_sleep_efficiency',
+  'oura_sleep_latency', 'oura_respiratory_rate', 'oura_bedtime_start', 'oura_bedtime_end',
+]
+
+async function bulkUpsertDailyMetrics(sql: postgres.Sql, personId: string, metrics: DailyMetricPoint[]): Promise<number> {
+  if (!metrics.length) return 0
+  const bmMap = await getWearableBiomarkerMap(sql)
+  // Deduplicate by (day, slug) keeping last write so Postgres ON CONFLICT never hits the same row twice.
+  const dedup = new Map<string, DailyMetricPoint>()
+  for (const m of metrics) dedup.set(`${m.day}|${m.slug}`, m)
+
+  const rows: {
+    person_id: string; day: string; biomarker_id: string; metric_slug: string; source: string
+    value: number | null; value_text: string | null; unit: string | null; record_id: string
+  }[] = []
+  for (const m of dedup.values()) {
+    const bmId = bmMap.get(m.slug)
+    if (!bmId) continue
+    rows.push({
+      person_id: personId, day: m.day, biomarker_id: bmId, metric_slug: m.slug, source: 'oura',
+      value: m.value, value_text: m.valueText ?? null, unit: m.unit, record_id: m.recordId,
+    })
+  }
+  const CHUNK = 250
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const chunk = rows.slice(i, i + CHUNK)
+    await sql`
+      insert into public.wearable_daily ${sql(chunk, 'person_id', 'day', 'biomarker_id', 'metric_slug', 'source', 'value', 'value_text', 'unit', 'record_id')}
+      on conflict (person_id, day, metric_slug, source) do update set
+        biomarker_id = excluded.biomarker_id,
+        value = excluded.value,
+        value_text = excluded.value_text,
+        unit = excluded.unit,
+        record_id = excluded.record_id
+    `
+  }
+  return rows.length
+}
+
 export async function upsertOuraRecords(
   sql: postgres.Sql,
   personId: string,
@@ -582,23 +669,42 @@ export async function upsertOuraRecords(
 ): Promise<{ stored: number; dailyMetrics: number }> {
   if (!records.length) return { stored: 0, dailyMetrics: 0 }
 
-  const storedRows: { id: string; payload: Record<string, unknown>; day: string | null }[] = []
-
+  // Deduplicate by external_id so bulk ON CONFLICT DO UPDATE never targets the same row twice in one statement.
+  const dedupRecs = new Map<string, { extId: string; day: string | null; recordedAt: string | null; payload: Record<string, unknown> }>()
   for (const rec of records) {
-    const extId = typeof rec.id === 'string' && rec.id ? rec.id : `${dataType}:${dayFromRecord(dataType, rec) ?? crypto.randomUUID()}`
     const day = dayFromRecord(dataType, rec)
-    const recordedAt = recordedAtFromRecord(rec)
-    const [saved] = await sql<{ id: string }[]>`
-      insert into public.wearable_records (person_id, source, data_type, external_id, day, recorded_at, payload, synced_at)
-      values (${personId}, 'oura', ${dataType}, ${extId}, ${day}, ${recordedAt}, ${sql.json(rec as postgres.JSONValue)}, now())
+    const extId = typeof rec.id === 'string' && rec.id ? rec.id : `${dataType}:${day ?? recordedAtFromRecord(rec) ?? crypto.randomUUID()}`
+    dedupRecs.set(extId, { extId, day, recordedAt: recordedAtFromRecord(rec), payload: rec })
+  }
+
+  const storedRows: { id: string; payload: Record<string, unknown>; day: string | null }[] = []
+  const entries = [...dedupRecs.values()]
+  const CHUNK = 200
+  for (let i = 0; i < entries.length; i += CHUNK) {
+    const slice = entries.slice(i, i + CHUNK)
+    const toInsert = slice.map((e) => ({
+      person_id: personId,
+      source: 'oura',
+      data_type: dataType,
+      external_id: e.extId,
+      day: e.day,
+      recorded_at: e.recordedAt,
+      payload: sql.json(e.payload as postgres.JSONValue),
+    }))
+    const saved = await sql<{ id: string; external_id: string }[]>`
+      insert into public.wearable_records ${sql(toInsert, 'person_id', 'source', 'data_type', 'external_id', 'day', 'recorded_at', 'payload')}
       on conflict (person_id, source, data_type, external_id) do update set
         day = excluded.day,
         recorded_at = excluded.recorded_at,
         payload = excluded.payload,
         synced_at = now()
-      returning id
+      returning id, external_id
     `
-    storedRows.push({ id: saved.id, payload: rec, day })
+    const idByExt = new Map(saved.map((r) => [r.external_id, r.id]))
+    for (const e of slice) {
+      const id = idByExt.get(e.extId)
+      if (id) storedRows.push({ id, payload: e.payload, day: e.day })
+    }
   }
 
   // Update latest ring hardware info on the connection row when ring_configuration arrives
@@ -621,6 +727,13 @@ export async function upsertOuraRecords(
         where person_id = ${personId} and source = 'oura' and data_type = 'sleep' and day = any(${days})
       `
       const primaryByDay = selectPrimarySleepByDay(dayRecords)
+      const emptyDays = days.filter((d) => !primaryByDay.has(d))
+      if (emptyDays.length > 0) {
+        await sql`
+          delete from public.wearable_daily
+          where person_id = ${personId} and source = 'oura' and day = any(${emptyDays}) and metric_slug = any(${SLEEP_DAILY_SLUGS})
+        `
+      }
       for (const [, best] of primaryByDay) {
         metricsToUpsert.push(...extractDailyMetrics('sleep', best.payload, best.id))
       }
@@ -631,30 +744,7 @@ export async function upsertOuraRecords(
     }
   }
 
-  let dailyCount = 0
-  if (metricsToUpsert.length > 0) {
-    const bmMap = await getWearableBiomarkerMap(sql)
-    // Deduplicate by (day, slug) keeping last write
-    const dedup = new Map<string, DailyMetricPoint>()
-    for (const m of metricsToUpsert) dedup.set(`${m.day}|${m.slug}`, m)
-
-    for (const m of dedup.values()) {
-      const bmId = bmMap.get(m.slug)
-      if (!bmId) continue
-      await sql`
-        insert into public.wearable_daily (person_id, day, biomarker_id, metric_slug, source, value, value_text, unit, record_id)
-        values (${personId}, ${m.day}, ${bmId}, ${m.slug}, 'oura', ${m.value}, ${m.valueText ?? null}, ${m.unit}, ${m.recordId})
-        on conflict (person_id, day, metric_slug, source) do update set
-          biomarker_id = excluded.biomarker_id,
-          value = excluded.value,
-          value_text = excluded.value_text,
-          unit = excluded.unit,
-          record_id = excluded.record_id
-      `
-      dailyCount++
-    }
-  }
-
+  const dailyCount = await bulkUpsertDailyMetrics(sql, personId, metricsToUpsert)
   return { stored: storedRows.length, dailyMetrics: dailyCount }
 }
 
@@ -682,17 +772,7 @@ export async function deleteOuraRecord(
     `
     const primary = selectPrimarySleepByDay(remaining).get(deleted.day)
     if (primary) {
-      const bmMap = await getWearableBiomarkerMap(sql)
-      for (const m of extractDailyMetrics('sleep', primary.payload, primary.id)) {
-        const bmId = bmMap.get(m.slug)
-        if (!bmId) continue
-        await sql`
-          insert into public.wearable_daily (person_id, day, biomarker_id, metric_slug, source, value, value_text, unit, record_id)
-          values (${personId}, ${m.day}, ${bmId}, ${m.slug}, 'oura', ${m.value}, ${m.valueText ?? null}, ${m.unit}, ${m.recordId})
-          on conflict (person_id, day, metric_slug, source) do update set
-            value = excluded.value, value_text = excluded.value_text, record_id = excluded.record_id
-        `
-      }
+      await bulkUpsertDailyMetrics(sql, personId, extractDailyMetrics('sleep', primary.payload, primary.id))
     }
   }
 }
@@ -703,6 +783,7 @@ export interface SyncSummary {
   endDate: string
   recordsStored: number
   dailyMetricsUpdated: number
+  transientFailures: number
   endpointAccess: Record<string, { ok: boolean; status: number; count: number }>
 }
 
@@ -712,18 +793,28 @@ export async function syncOuraRange(
   startDate: string,
   endDate: string,
   includeMeta = false,
+  minTtlSeconds = 300,
 ): Promise<SyncSummary> {
-  const accessToken = await getValidAccessToken(sql, personId)
+  const accessToken = await getValidAccessToken(sql, personId, minTtlSeconds)
   const endpointAccess: Record<string, { ok: boolean; status: number; count: number }> = {}
   let recordsStored = 0
   let dailyMetricsUpdated = 0
+  let transientFailures = 0
 
-  for (const endpoint of OURA_DATE_ENDPOINTS) {
-    const res = await fetchOuraCollection(accessToken, endpoint, {
-      start_date: startDate,
-      end_date: endDate,
-    })
+  const fetched = await mapPool(OURA_DATE_ENDPOINTS, 4, async (endpoint) => {
+    try {
+      const res = await fetchOuraCollection(accessToken, endpoint, { start_date: startDate, end_date: endDate })
+      return { endpoint, res }
+    } catch (err) {
+      return { endpoint, res: { ok: false, status: 0, data: [] as Record<string, unknown>[], error: String(err) } }
+    }
+  })
+
+  for (const { endpoint, res } of fetched) {
     endpointAccess[endpoint] = { ok: res.ok, status: res.status, count: res.data.length }
+    if (!res.ok && res.status !== 403 && res.status !== 404) {
+      transientFailures++
+    }
     if (res.ok && res.data.length > 0) {
       const counts = await upsertOuraRecords(sql, personId, endpoint, res.data)
       recordsStored += counts.stored
@@ -732,14 +823,16 @@ export async function syncOuraRange(
   }
 
   if (includeMeta) {
-    const ringRes = await fetchOuraCollection(accessToken, 'ring_configuration')
+    const [ringRes, personal] = await Promise.all([
+      fetchOuraCollection(accessToken, 'ring_configuration').catch(() => ({ ok: false, status: 0, data: [] as Record<string, unknown>[] })),
+      fetchOuraPersonalInfo(accessToken).catch(() => null),
+    ])
     endpointAccess.ring_configuration = { ok: ringRes.ok, status: ringRes.status, count: ringRes.data.length }
     if (ringRes.ok && ringRes.data.length > 0) {
       const counts = await upsertOuraRecords(sql, personId, 'ring_configuration', ringRes.data)
       recordsStored += counts.stored
     }
 
-    const personal = await fetchOuraPersonalInfo(accessToken)
     if (personal) {
       const ouraUserId = typeof personal.id === 'string' ? personal.id : null
       await sql`
@@ -751,16 +844,17 @@ export async function syncOuraRange(
     }
   }
 
+  const lastError = transientFailures > 0 ? `${transientFailures} Oura endpoint(s) had temporary errors during last sync.` : null
   await sql`
     update public.oura_connections
     set status = 'connected',
         last_synced_at = now(),
-        last_error = null,
+        last_error = ${lastError},
         endpoint_access = coalesce(endpoint_access, '{}'::jsonb) || ${sql.json(endpointAccess as postgres.JSONValue)}
     where person_id = ${personId}
   `
 
-  return { startDate, endDate, recordsStored, dailyMetricsUpdated, endpointAccess }
+  return { startDate, endDate, recordsStored, dailyMetricsUpdated, transientFailures, endpointAccess }
 }
 
 // ---------- Webhook event queue worker ----------
@@ -776,7 +870,10 @@ export async function processPendingOuraEvents(sql: postgres.Sql, limit = 25): P
     set status = 'processing', attempts = attempts + 1
     where id in (
       select id from private.oura_events
-      where status in ('pending', 'failed') and attempts < 5
+      where (
+        status in ('pending', 'failed')
+        or (status = 'processing' and received_at < now() - interval '5 minutes')
+      ) and attempts < 5
       order by received_at asc
       limit ${limit}
       for update skip locked
@@ -870,16 +967,18 @@ export async function ensureWebhookSubscriptions(
   let renewed = 0
   const errors: string[] = []
   const renewThreshold = Date.now() + 7 * 86400 * 1000
+  const pairs = OURA_WEBHOOK_DATA_TYPES.flatMap((dataType) =>
+    OURA_WEBHOOK_EVENT_TYPES.map((eventType) => ({ dataType, eventType, key: `${dataType}:${eventType}` })),
+  )
 
-  for (const dataType of OURA_WEBHOOK_DATA_TYPES) {
-    for (const eventType of OURA_WEBHOOK_EVENT_TYPES) {
-      const key = `${dataType}:${eventType}`
-      const existing = byKey.get(key)
-
+  await mapPool(pairs, 4, async ({ dataType, eventType, key }) => {
+    const existing = byKey.get(key)
+    try {
       if (!existing) {
         const postRes = await fetch(`${OURA_API_BASE}/webhook/subscription`, {
           method: 'POST',
           headers,
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
             callback_url: callbackUrl,
             verification_token: verificationToken,
@@ -898,6 +997,7 @@ export async function ensureWebhookSubscriptions(
         const renewRes = await fetch(`${OURA_API_BASE}/webhook/subscription/renew/${encodeURIComponent(existing.id)}`, {
           method: 'PUT',
           headers,
+          signal: AbortSignal.timeout(15_000),
         })
         if (renewRes.ok) {
           const sub = (await renewRes.json()) as OuraSubscription
@@ -907,14 +1007,22 @@ export async function ensureWebhookSubscriptions(
           errors.push(`renew ${key}: ${renewRes.status} ${(await renewRes.text()).slice(0, 140)}`)
         }
       }
+    } catch (err) {
+      errors.push(`${key}: ${err instanceof Error ? err.message : String(err)}`)
     }
-  }
+  })
 
-  // Persist current subscription state in private.oura_webhook_subscriptions
-  for (const sub of byKey.values()) {
+  // Bulk-persist current subscription state in private.oura_webhook_subscriptions
+  const subRows = [...byKey.values()].map((sub) => ({
+    subscription_id: sub.id,
+    data_type: sub.data_type,
+    event_type: sub.event_type,
+    callback_url: sub.callback_url,
+    expiration_time: sub.expiration_time ?? null,
+  }))
+  if (subRows.length > 0) {
     await sql`
-      insert into private.oura_webhook_subscriptions (subscription_id, data_type, event_type, callback_url, expiration_time)
-      values (${sub.id}, ${sub.data_type}, ${sub.event_type}, ${sub.callback_url}, ${sub.expiration_time ?? null})
+      insert into private.oura_webhook_subscriptions ${sql(subRows, 'subscription_id', 'data_type', 'event_type', 'callback_url', 'expiration_time')}
       on conflict (data_type, event_type) do update set
         subscription_id = excluded.subscription_id,
         callback_url = excluded.callback_url,

@@ -116,12 +116,23 @@ export interface Row { b: Biomarker; series: Pt[]; last: Pt; delta: number | nul
 /** One row per biomarker that has a numeric result: its whole series, latest value, change and status. */
 export function latestRows(meas: Measurement[], targets: Target[], biomarkers: Biomarker[], conversions: Conversion[]): Row[] {
   const by = new Map<string, Measurement[]>()
-  for (const m of meas) if (m.biomarker_id) by.set(m.biomarker_id, [...(by.get(m.biomarker_id) ?? []), m])
+  for (const m of meas) {
+    if (!m.biomarker_id) continue
+    const arr = by.get(m.biomarker_id)
+    if (arr) arr.push(m)
+    else by.set(m.biomarker_id, [m])
+  }
+  const targetsBy = new Map<string, Target[]>()
+  for (const t of targets) {
+    const arr = targetsBy.get(t.biomarker_id)
+    if (arr) arr.push(t)
+    else targetsBy.set(t.biomarker_id, [t])
+  }
   return biomarkers.filter((b) => by.has(b.id)).flatMap((b): Row[] => {
     const series = toSeries(by.get(b.id)!, b, conversions)
     const last = series.at(-1), prev = series.at(-2)
     if (!last) return []
-    const target = currentTarget(targets, b.id)
+    const target = currentTarget(targetsBy.get(b.id) ?? [], b.id)
     return [{
       b, series, last, target, delta: prev ? last.value - prev.value : null,
       pct: pctChange(last.value, prev?.value), status: assess(last, target),

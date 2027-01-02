@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, Dna, Plus, SlidersHorizontal, Trash2, TrendingDown, TrendingUp } from 'lucide-react'
-import { fetchVariants, supabase } from '../lib/supabase'
+import { supabase } from '../lib/supabase'
+import { getInterventions, getVariants, invalidatePerson } from '../lib/cache'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
-import { classifySignificance, variantsForBiomarker } from '../lib/genetics'
+import { classifySignificance, hasGeneForBiomarker, variantsForBiomarker } from '../lib/genetics'
 import type { Intervention, Measurement, Note, Target, Variant } from '../lib/types'
 import { changesOf, changeText } from '../lib/interventions'
 import { SeriesChart } from '../components/SeriesChart'
 import { SeverityBars, StatusBadge } from '../components/StatusBadge'
+import { badgeTone } from '../lib/charts'
 import { TargetForm } from '../components/TargetForm'
 import { useMarkerGroups } from '../lib/markerGroups'
 import { Modal } from '../components/Modal'
@@ -15,6 +17,10 @@ import { assess, currentTarget, deviation, deviationText, familyOf, pctChange, r
 
 export function BiomarkerDetailPage() {
   const { id } = useParams()
+  return <BiomarkerDetailView key={id ?? ''} id={id} />
+}
+
+function BiomarkerDetailView({ id }: { id: string | undefined }) {
   const { person, biomarkers, biomarkerById, conversions } = useApp()
   const b = biomarkerById.get(id ?? '')
   const [meas, setMeas] = useState<Measurement[]>([])
@@ -30,21 +36,37 @@ export function BiomarkerDetailPage() {
   const [addOpen, setAddOpen] = useState(false)
   const [err, setErr] = useState('')
   const { groups } = useMarkerGroups()
+  const reqRef = useRef(0)
 
   const load = useCallback(async () => {
     if (!person || !id) return
-    const [m, t, n, i, v] = await Promise.all([
-      supabase.from('measurements').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('measured_on'),
-      supabase.from('targets').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('effective_from'),
-      supabase.from('notes').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('noted_on', { ascending: false }),
-      supabase.from('interventions').select('*').eq('person_id', person.id),
-      fetchVariants(person.id).catch(() => []), // the page works without DNA findings
-    ])
-    setMeas((m.data ?? []) as Measurement[]); setTargets((t.data ?? []) as Target[])
-    setNotes((n.data ?? []) as Note[]); setInts((i.data ?? []) as Intervention[])
-    setVariants(v)
-  }, [person, id])
-  useEffect(() => { void load() }, [load])
+    const req = ++reqRef.current
+    const needVariants = !!b && hasGeneForBiomarker(familyOf(b))
+    try {
+      const [m, t, n, i, v] = await Promise.all([
+        supabase.from('measurements').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('measured_on'),
+        supabase.from('targets').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('effective_from'),
+        supabase.from('notes').select('*').eq('person_id', person.id).eq('biomarker_id', id).order('noted_on', { ascending: false }),
+        getInterventions(person.id),
+        needVariants ? getVariants(person.id).catch(() => []) : Promise.resolve([] as Variant[]),
+      ])
+      if (req !== reqRef.current) return
+      const failed = m.error ?? t.error ?? n.error
+      if (failed) { setErr(failed.message); return }
+      setMeas((m.data ?? []) as Measurement[]); setTargets((t.data ?? []) as Target[])
+      setNotes((n.data ?? []) as Note[]); setInts(i)
+      setVariants(v)
+      setErr('')
+    } catch (e) {
+      if (req === reqRef.current) setErr((e as { message?: string }).message ?? 'Could not load marker data.')
+    }
+  }, [person, id, b])
+  useEffect(() => {
+    let active = true
+    const run = async () => { if (active) await load() }
+    void run()
+    return () => { active = false }
+  }, [load])
 
   const series = useMemo(() => toSeries(meas, b, conversions), [meas, b, conversions])
   const noteCount = useMemo(() => {
@@ -54,6 +76,12 @@ export function BiomarkerDetailPage() {
   }, [notes])
   const markers = useMemo(() => showMarkers ? changesOf(ints).map((c) => ({ date: c.date, label: changeText(c) })) : [], [ints, showMarkers])
   const relatedVariants = useMemo(() => (b ? variantsForBiomarker(familyOf(b), variants) : []), [b, variants])
+  const chartTargets = useMemo(() => targets.map((t) => ({ from: t.effective_from, low: t.target_low, high: t.target_high })), [targets])
+  const chartPoints = useMemo(() => series.map((p) => ({
+    id: p.m.id, date: p.m.measured_on, value: p.value, refLow: p.refLow, refHigh: p.refHigh, lab: p.m.lab_provider,
+    printed: p.printed && (rangeText(p.printed.low, p.printed.high, fmtNum) || 'no range'),
+    original: p.converted ? `${fmtNum(p.m.value)} ${p.m.unit}` : undefined, noteCount: noteCount.get(p.m.id) ?? 0,
+  })), [series, noteCount])
 
   if (!person) return null
   if (!b) return <div className="card">Marker not found. <Link to="/biomarkers">Back to biomarkers</Link></div>
@@ -78,10 +106,18 @@ export function BiomarkerDetailPage() {
     if (error) return setErr(error.message)
     setNoteBody(''); void load()
   }
-  const delNote = async (n: Note) => { await supabase.from('notes').delete().eq('id', n.id); void load() }
+  const delNote = async (n: Note) => {
+    const { error } = await supabase.from('notes').delete().eq('id', n.id)
+    if (error) return setErr(error.message)
+    setNotes((cur) => cur.filter((x) => x.id !== n.id))
+  }
   const delMeas = async (m: Measurement) => {
     if (!confirm('Delete this result?')) return
-    await supabase.from('measurements').delete().eq('id', m.id); setSelected(null); void load()
+    const { error } = await supabase.from('measurements').delete().eq('id', m.id)
+    if (error) return setErr(error.message)
+    invalidatePerson(person.id, 'measurements')
+    setSelected(null)
+    setMeas((cur) => cur.filter((x) => x.id !== m.id))
   }
 
   return (
@@ -195,13 +231,9 @@ export function BiomarkerDetailPage() {
           unit={b.canonical_unit}
           selectedId={selected}
           onSelect={(pid) => { setSelected(pid); setNoteFor('point') }}
-          targets={targets.map((t) => ({ from: t.effective_from, low: t.target_low, high: t.target_high }))}
+          targets={chartTargets}
           markers={markers}
-          points={series.map((p) => ({
-            id: p.m.id, date: p.m.measured_on, value: p.value, refLow: p.refLow, refHigh: p.refHigh, lab: p.m.lab_provider,
-            printed: p.printed && (rangeText(p.printed.low, p.printed.high, fmtNum) || 'no range'),
-            original: p.converted ? `${fmtNum(p.m.value)} ${p.m.unit}` : undefined, noteCount: noteCount.get(p.m.id) ?? 0,
-          }))}
+          points={chartPoints}
         />
         <div className="muted xs" style={{ marginTop: 8 }}>Click any point on the chart to select it and attach a note to that draw.</div>
       </div>
@@ -263,7 +295,7 @@ export function BiomarkerDetailPage() {
                       <td className="num">
                         <b>{fmtNum(p.value)}</b>
                         {dev.side && (
-                          <span className={`badge ${['', 'badge-warning', 'badge-moderate', 'badge-critical'][dev.level] || 'badge-critical'}`} style={{ marginLeft: 7 }}>
+                          <span className={`badge ${badgeTone({ ...dev, status: 'out_of_range' })}`} style={{ marginLeft: 7 }}>
                             <SeverityBars level={dev.level} />{deviationText(dev)}
                           </span>
                         )}

@@ -1,5 +1,5 @@
 import type { Assessment } from '../lib/series'
-import { statusColor } from './StatusBadge'
+import { statusColor } from '../lib/charts'
 
 interface Range { low: number | null; high: number | null }
 

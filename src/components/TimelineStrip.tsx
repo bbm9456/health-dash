@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { fmtDate, today } from '../lib/app'
+import { laneFor, t as ms, useChartWidth } from '../lib/charts'
 import { changeSummary, type Schedule } from '../lib/interventions'
 import { EVENT_LABELS, type EventType, type HealthEvent } from '../lib/types'
-import { laneFor } from './TimelineChart'
 
 const ROWS: { label: string; types: EventType[] }[] = [
   { label: 'Labs', types: ['lab_draw'] },
@@ -10,19 +10,11 @@ const ROWS: { label: string; types: EventType[] }[] = [
   { label: 'Visits & other', types: ['visit', 'procedure', 'diagnosis', 'vaccination', 'hospitalization', 'genetic_test', 'other'] },
 ]
 const L = 104, R = 14, H = 28, TOP = 22
-const ms = (iso: string) => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`)
 
 /** A read-only, small version of the timeline: a dot per event, and each supplement or peptide schedule as dots joined by a line. */
 export function TimelineStrip({ events, schedules, from }: { events: HealthEvent[]; schedules: Schedule[]; from: string }) {
-  const wrap = useRef<HTMLDivElement>(null)
-  const [w, setW] = useState(900)
+  const [wrap, w] = useChartWidth(900, 260)
   const [tip, setTip] = useState<{ x: number; y: number; title: string; sub: string } | null>(null)
-  useLayoutEffect(() => {
-    if (!wrap.current) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(260, e.contentRect.width)))
-    ro.observe(wrap.current)
-    return () => ro.disconnect()
-  }, [])
 
   const x0 = ms(from), x1 = ms(today())
   const X = (iso: string) => L + ((Math.min(x1, Math.max(x0, ms(iso))) - x0) / (x1 - x0)) * (w - L - R)

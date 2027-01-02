@@ -41,7 +41,7 @@ const markersOf = (v: Variant) => (v.rsid ?? '').split(',').map((s) => s.trim().
 const sorted = (letters: string[]) => [...letters].sort().join('')
 
 /** Marker → its two letters. Leaves out markers whose genotype is not written as letters, such as *2/*17. */
-export function genotypesOf(v: Variant): Map<string, string> {
+function genotypesOf(v: Variant): Map<string, string> {
   const out = new Map<string, string>()
   const markers = markersOf(v)
   const text = (v.genotype ?? '').trim()
@@ -98,7 +98,13 @@ const label = (v: Variant) => `${v.rsid ?? v.gene ?? 'Variant'}: ${headline(v) |
 export function compareFindings(variants: Variant[]): FindingComparison {
   const conflicts: FindingConflict[] = []
   const readings = new Map<string, { v: Variant; g: string }[]>()
-  for (const v of variants) for (const [m, g] of genotypesOf(v)) readings.set(m, [...(readings.get(m) ?? []), { v, g }])
+  for (const v of variants) {
+    for (const [m, g] of genotypesOf(v)) {
+      const arr = readings.get(m)
+      if (arr) arr.push({ v, g })
+      else readings.set(m, [{ v, g }])
+    }
+  }
 
   for (const v of variants) {
     const { note } = splitNote(v.interpretation)
@@ -121,7 +127,11 @@ export function compareFindings(variants: Variant[]): FindingComparison {
   const byGene = new Map<string, Variant[]>()
   for (const v of variants) {
     const g = geneKeyOf(v.gene)
-    if (g) byGene.set(GENE_ALIAS[g] ?? g, [...(byGene.get(GENE_ALIAS[g] ?? g) ?? []), v])
+    if (!g) continue
+    const k = GENE_ALIAS[g] ?? g
+    const arr = byGene.get(k)
+    if (arr) arr.push(v)
+    else byGene.set(k, [v])
   }
   for (const [gene, list] of byGene) {
     if (list.some((v) => splitNote(v.interpretation).note)) continue // already explained by hand

@@ -1,3 +1,4 @@
+import { yearsBefore } from './dates'
 import { familyOf, needsAttention, type Row } from './series'
 import type { Biomarker } from './types'
 
@@ -24,8 +25,7 @@ export const AREAS: Area[] = [
 
 export const inArea = (a: Area, b: Biomarker) => a.lead.includes(familyOf(b)) || a.categories.includes(b.category)
 
-const yearsBefore = (iso: string, n: number) => `${Number(iso.slice(0, 4)) - n}${iso.slice(4, 10)}`
-export const isOverdue = (r: Row, today: string) => r.last.m.measured_on < yearsBefore(today, 1)
+const isOverdue = (r: Row, today: string) => r.last.m.measured_on < yearsBefore(today, 1)
 
 export interface AreaSummary {
   lead: Row | null

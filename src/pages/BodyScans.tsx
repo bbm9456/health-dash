@@ -197,7 +197,7 @@ function Section({ section, scans, from, to, notes, personId, sex, reload }: {
   const [open, setOpen] = useState<'none' | 'table' | 'notes'>('none')
   const same = from === to
   const val = (s: Scan, k: MetricKey, r: DexaRegionKey = side) => s.regions.get(r)?.[k] ?? null
-  const details = to.event.details as ScanDetails
+  const details = (to.event.details ?? {}) as ScanDetails
   const ages = details.reference_ages
   const group = sex === 'male' ? 'men' : sex === 'female' ? 'women' : 'people'
 

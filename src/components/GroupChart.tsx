@@ -1,28 +1,22 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { fmtDate, fmtNum } from '../lib/app'
+import { labChanges, niceTicks, outOfRange, t, timeTicks, useChartWidth } from '../lib/charts'
 import type { Panel } from '../lib/markerGroups'
 import { rangeName, rangeText } from '../lib/series'
 import type { Target } from '../lib/types'
-import { labChanges, LabChangeKey, niceTicks, outOfRange, t, timeTicks, type ChartMarker } from './SeriesChart'
+import { LabChangeKey, type ChartMarker } from './SeriesChart'
 
 const H = 104, TOP = 14, BOTTOM = 14, LEFT = 44, RIGHT = 16
 const DAY = 86400000
 
 /** One small chart per marker, stacked on a single date axis. Pointing at a date reads every marker on that date. */
 export function GroupChart({ panels, targets, markers }: { panels: Panel[]; targets: Target[]; markers: ChartMarker[] }) {
-  const plot = useRef<HTMLDivElement>(null)
+  const [plot, w] = useChartWidth(700, 240)
   /** After a tap there is no pointer left to follow, so the reading stays until the next tap. */
   const touch = useRef(false)
-  const [w, setW] = useState(700)
   const [date, setDate] = useState<string | null>(null)
   const [change, setChange] = useState<string | null>(null)
-  useLayoutEffect(() => {
-    if (!plot.current) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(240, e.contentRect.width)))
-    ro.observe(plot.current)
-    return () => ro.disconnect()
-  }, [])
 
   const dates = useMemo(() => [...new Set(panels.flatMap((p) => p.series.map((s) => s.m.measured_on)))].sort(), [panels])
   if (!dates.length) return null

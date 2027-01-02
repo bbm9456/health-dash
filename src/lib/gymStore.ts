@@ -39,6 +39,7 @@ export class GymStore {
 
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
   get = () => this.snap
+  dispose = () => { window.clearTimeout(this.timer); this.timer = undefined }
 
   private set(next: Partial<Snapshot>) {
     this.snap = { ...this.snap, ...next }
@@ -109,17 +110,17 @@ export class GymStore {
 
   private async send() {
     const person_id = this.personId
-    // Exercises and plans go first, because workouts point at them.
-    for (const id of this.snap.data.unsent.exercises) {
-      const e = this.snap.data.exercises.find((x) => x.id === id)
-      if (e) await ok(supabase.from('exercises').upsert({ id, person_id, name: e.name, weight_step: e.step }))
-      this.sent('exercises', id, e, (d) => d.exercises.find((x) => x.id === id))
-    }
-    for (const id of this.snap.data.unsent.plans) {
-      const p = this.snap.data.plans.find((x) => x.id === id)
-      if (p) await ok(supabase.from('workout_plans').upsert({ id, person_id, name: p.name, exercise_ids: p.exerciseIds, archived: p.archived }))
-      this.sent('plans', id, p, (d) => d.plans.find((x) => x.id === id))
-    }
+    // Exercises and plans go first, because workouts point at them (batched per table).
+    const exEntries = this.snap.data.unsent.exercises.map((id) => [id, this.snap.data.exercises.find((x) => x.id === id)] as const)
+    const exRows = exEntries.flatMap(([, e]) => e ? [{ id: e.id, person_id, name: e.name, weight_step: e.step }] : [])
+    if (exRows.length) await ok(supabase.from('exercises').upsert(exRows))
+    for (const [id, e] of exEntries) this.sent('exercises', id, e, (d) => d.exercises.find((x) => x.id === id))
+
+    const plEntries = this.snap.data.unsent.plans.map((id) => [id, this.snap.data.plans.find((x) => x.id === id)] as const)
+    const plRows = plEntries.flatMap(([, p]) => p ? [{ id: p.id, person_id, name: p.name, exercise_ids: p.exerciseIds, archived: p.archived }] : [])
+    if (plRows.length) await ok(supabase.from('workout_plans').upsert(plRows))
+    for (const [id, p] of plEntries) this.sent('plans', id, p, (d) => d.plans.find((x) => x.id === id))
+
     for (const id of this.snap.data.unsent.workouts) {
       const w = this.snap.data.workouts.find((x) => x.id === id)
       if (w) {

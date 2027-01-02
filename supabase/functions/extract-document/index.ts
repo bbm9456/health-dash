@@ -6,9 +6,12 @@ import { createClient } from 'npm:@supabase/supabase-js@2'
 import { encodeBase64 } from 'jsr:@std/encoding/base64'
 
 const cors = {
-  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Origin': Deno.env.get('APP_ORIGIN') || '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SUPPORTED_IMAGES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+type SupportedImageMime = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp'
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 
@@ -107,6 +110,7 @@ const blankToNull = (v: unknown): unknown => {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
+  if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
   try {
     const auth = req.headers.get('Authorization')
     if (!auth) return json({ error: 'Not signed in' }, 401)
@@ -118,23 +122,39 @@ Deno.serve(async (req) => {
     const { data: userData, error: userErr } = await supabase.auth.getUser()
     if (userErr || !userData.user) return json({ error: 'Not signed in' }, 401)
 
-    const { document_id } = await req.json()
+    const body = await req.json().catch(() => null) as { document_id?: unknown } | null
+    const document_id = typeof body?.document_id === 'string' ? body.document_id : ''
+    if (!UUID_RE.test(document_id)) return json({ error: 'Valid document_id is required.' }, 400)
+
     const { data: doc, error: docErr } = await supabase.from('documents').select('*').eq('id', document_id).single()
     if (docErr || !doc) return json({ error: 'Document not found' }, 404)
 
+    // Verify edit permission under RLS BEFORE downloading files or invoking Anthropic.
+    const { data: claimed, error: claimErr } = await supabase
+      .from('documents')
+      .update({ status: 'extracting', extraction_error: null })
+      .eq('id', doc.id)
+      .select('id')
+      .maybeSingle()
+    if (claimErr || !claimed) {
+      return json({ error: 'You do not have edit access to extract documents for this profile.' }, 403)
+    }
+
     const { data: file, error: dlErr } = await supabase.storage.from('documents').download(doc.storage_path)
     if (dlErr || !file) return json({ error: 'Could not read the file' }, 400)
-    if (file.size > 30 * 1024 * 1024) return json({ error: 'File is larger than 30 MB. Split it and upload the parts.' }, 413)
+
+    const mime = doc.mime_type || file.type || 'application/pdf'
+    const isImage = SUPPORTED_IMAGES.has(mime)
+    if (!isImage && mime !== 'application/pdf') return json({ error: 'Only PDF, PNG, JPEG, GIF, and WebP files can be read.' }, 415)
+    const maxBytes = isImage ? 5 * 1024 * 1024 : 30 * 1024 * 1024
+    if (file.size > maxBytes) {
+      return json({ error: isImage ? 'Image is larger than 5 MB. Use a smaller photo.' : 'File is larger than 30 MB. Split it and upload the parts.' }, 413)
+    }
 
     const data = encodeBase64(new Uint8Array(await file.arrayBuffer()))
-    const mime = doc.mime_type || file.type || 'application/pdf'
-    const isImage = mime.startsWith('image/')
-    if (!isImage && mime !== 'application/pdf') return json({ error: 'Only PDFs and images can be read.' }, 415)
     const source = isImage
-      ? { type: 'image' as const, source: { type: 'base64' as const, media_type: mime as 'image/png', data } }
+      ? { type: 'image' as const, source: { type: 'base64' as const, media_type: mime as SupportedImageMime, data } }
       : { type: 'document' as const, source: { type: 'base64' as const, media_type: 'application/pdf' as const, data } }
-
-    await supabase.from('documents').update({ status: 'extracting', extraction_error: null }).eq('id', doc.id)
 
     const client = new Anthropic()
     const stream = client.beta.messages.stream({
@@ -169,7 +189,7 @@ Deno.serve(async (req) => {
   } catch (e) {
     if (e instanceof Anthropic.AuthenticationError) return json({ error: 'The Anthropic API key was rejected.' }, 502)
     if (e instanceof Anthropic.RateLimitError) return json({ error: 'The reader is busy. Try again in a minute.' }, 429)
-    if (e instanceof Anthropic.BadRequestError) return json({ error: `The reader rejected the document: ${e.message}` }, 400)
+    if (e instanceof Anthropic.BadRequestError) return json({ error: 'The reader could not process this document format or size.' }, 400)
     if (e instanceof Anthropic.APIError) return json({ error: `Reader error ${e.status}` }, 502)
     console.error(e)
     return json({ error: 'Unexpected error while reading the document.' }, 500)

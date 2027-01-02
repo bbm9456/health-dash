@@ -23,12 +23,12 @@ export interface WorkoutRow {
 
 export const WORKOUT_COLUMNS = 'id, plan_id, name, performed_on, started_at, finished_at, workout_sets(exercise_id, exercise_no, set_no, part_no, weight_lb, reps, completed_at)'
 
-export const setVolume = (s: GymSet) => s.parts.reduce((a, [w, r]) => a + w * r, 0)
+const setVolume = (s: GymSet) => s.parts.reduce((a, [w, r]) => a + w * r, 0)
 export const doneVolume = (l: Lift | undefined) => (l?.sets ?? []).reduce((a, s) => a + (s.done ? setVolume(s) : 0), 0)
 export const plannedVolume = (l: Lift) => l.sets.reduce((a, s) => a + setVolume(s), 0)
 export const setLabel = (parts: Part[]) => parts.map(([w, r]) => `${w} × ${r}`).join(' + ')
 export const fmtLb = (n: number) => Math.round(n).toLocaleString('en-US')
-export const change = (now: number, before: number) => {
+const change = (now: number, before: number) => {
   const d = (now / before - 1) * 100
   return `${d < 0 ? '−' : '+'}${d !== 0 && Math.abs(d) < 1 ? '<1' : Math.round(Math.abs(d))}%`
 }

@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Check, History, Link2, RefreshCw, Trash2, Unlink, Webhook } from 'lucide-react'
 import { fmtDate, useApp } from '../lib/app'
+import { getOuraConnection, invalidatePerson } from '../lib/cache'
 import {
   disconnectOura,
-  fetchOuraConnection,
   fmtRelativeSync,
   getOuraWebhookStatus,
   ouraRedirectUri,
@@ -18,14 +18,17 @@ import { Modal } from './Modal'
 
 export function OuraConnectionCard({
   compact = false,
+  initialConnection,
   onSynced,
 }: {
   compact?: boolean
+  initialConnection?: OuraConnection | null
   onSynced?: () => void
 }) {
   const { person, isAdmin } = useApp()
-  const [conn, setConn] = useState<OuraConnection | null>(null)
-  const [loaded, setLoaded] = useState(false)
+  const hasInitial = initialConnection !== undefined
+  const [conn, setConn] = useState<OuraConnection | null>(initialConnection ?? null)
+  const [loaded, setLoaded] = useState(hasInitial)
   const [busy, setBusy] = useState('')
   const [notice, setNotice] = useState('')
   const [err, setErr] = useState('')
@@ -34,10 +37,11 @@ export function OuraConnectionCard({
   const [whStatus, setWhStatus] = useState<WebhookStatus | null>(null)
   const [whBusy, setWhBusy] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     if (!person) return
     try {
-      const c = await fetchOuraConnection(person.id)
+      if (force) invalidatePerson(person.id, 'oura_connection')
+      const c = await getOuraConnection(person.id)
       setConn(c)
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not check Oura connection')
@@ -46,8 +50,12 @@ export function OuraConnectionCard({
   }, [person])
 
   useEffect(() => {
-    void load()
-  }, [load])
+    if (hasInitial) return
+    let active = true
+    const run = async () => { if (active) await load(false) }
+    void run()
+    return () => { active = false }
+  }, [hasInitial, load])
 
   useEffect(() => {
     if (!isAdmin || compact) return
@@ -75,7 +83,7 @@ export function OuraConnectionCard({
     try {
       const res = await syncOura(person.id, 'recent', 14)
       setNotice(`Synced ${res.sync.recordsStored} records (${res.sync.dailyMetricsUpdated} daily metrics updated).`)
-      await load()
+      await load(true)
       onSynced?.()
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Sync failed')
@@ -103,7 +111,7 @@ export function OuraConnectionCard({
           ? `Loaded ${totalRecords} historical records back to ${fmtDate(oldest)}.`
           : `No older Oura records found before ${fmtDate(oldest)}.`,
       )
-      await load()
+      await load(true)
       onSynced?.()
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'History backfill failed')
@@ -118,7 +126,7 @@ export function OuraConnectionCard({
       setDisconnectOpen(false)
       setDeleteData(false)
       setNotice(deleteData ? 'Oura disconnected and all synced Oura data deleted.' : 'Oura disconnected. Previously synced data was kept.')
-      await load()
+      await load(true)
       onSynced?.()
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not disconnect')

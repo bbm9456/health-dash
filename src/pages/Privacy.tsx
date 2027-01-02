@@ -1,4 +1,3 @@
-import { Link } from 'react-router-dom'
 import { Shield } from 'lucide-react'
 import { BrandMark } from '../components/BrandMark'
 
@@ -10,7 +9,7 @@ export function PrivacyPage() {
           <BrandMark size={32} />
           <b style={{ fontFamily: 'var(--font-display)', fontSize: 17 }}>Health Dash</b>
         </div>
-        <Link to="/" className="small">Back to app</Link>
+        <a href="/" className="small">Back to app</a>
       </div>
 
       <div className="card" style={{ padding: '26px 28px' }}>
@@ -34,7 +33,7 @@ export function PrivacyPage() {
 
         <h2 style={{ marginTop: 18 }}>3. How data is stored &amp; protected</h2>
         <p className="small">
-          Oura access and refresh tokens are encrypted at rest in a private server-only database schema and are never exposed to web browsers. Access to your wearable records is enforced by Postgres row-level security policies matching your household sharing rules. Wearable data is kept separate from lab measurements and is not exposed to read-only AI access keys.
+          Oura access and refresh tokens are encrypted at rest in a private server-only database schema and are never exposed to web browsers. Access to your wearable records is enforced by Postgres row-level security policies matching your household sharing rules. Wearable data is kept separate from lab measurements and is only shared with read-only AI access keys when you explicitly include the Wearables area for a key.
         </p>
 
         <h2 style={{ marginTop: 18 }}>4. Data retention &amp; deletion</h2>

@@ -5,7 +5,8 @@ import { fmtDate, fmtNum } from '../lib/app'
 import type { Area, AreaSummary } from '../lib/areas'
 import { rangeText, type Row } from '../lib/series'
 import { Sparkline } from './SeriesChart'
-import { StatusBadge, statusColor } from './StatusBadge'
+import { StatusBadge } from './StatusBadge'
+import { statusColor } from '../lib/charts'
 
 const nameOf = (r: Row) => r.b.short_name ?? r.b.name
 const year = (r: Row) => r.last.m.measured_on.slice(0, 4)

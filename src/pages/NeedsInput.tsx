@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { fmtDate, today, useApp } from '../lib/app'
+import { shiftIsoDays } from '../lib/dates'
 import { checkOverlap, doseText } from '../lib/interventions'
 import { GROUPS, LATER_DAYS, NO_UNIT, answerItem, setStatus, undoItem, type ReviewGroup, type ReviewItem } from '../lib/review'
 import { useReview } from '../lib/reviewContext'
@@ -13,11 +14,7 @@ const message = (e: unknown) => {
   const m = (e as { message?: string }).message ?? 'Something went wrong.'
   return m.includes('row-level security') ? "You can view this person's records but not change them." : m
 }
-const inDays = (n: number) => {
-  const d = new Date(`${today()}T12:00:00`)
-  d.setDate(d.getDate() + n)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
+const inDays = (n: number) => shiftIsoDays(today(), n)
 
 type Save = (action: () => Promise<string | null | void>) => Promise<void>
 

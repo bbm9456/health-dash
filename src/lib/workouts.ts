@@ -1,30 +1,25 @@
 import { doneVolume, fromRow, isoDay, setLabel, weekOf, WORKOUT_COLUMNS, completedAt, type Workout, type WorkoutRow } from './gym'
-import { supabase } from './supabase'
+import { fetchAllRows, supabase } from './supabase'
 
 /** A workout as the timeline shows it, placed on the day and time it was completed. */
 export interface LoggedWorkout { id: string; name: string; at: string; day: string; week: string; volume: number; lifts: { name: string; sets: string }[] }
 export interface WorkoutWeek { week: string; volume: number; workouts: LoggedWorkout[] }
 
-const PAGE = 1000
-
 /** Every completed workout for a person, newest first. */
 export async function fetchWorkouts(personId: string): Promise<LoggedWorkout[]> {
-  const ex = await supabase.from('exercises').select('id, name').eq('person_id', personId)
+  const [ex, rows] = await Promise.all([
+    supabase.from('exercises').select('id, name').eq('person_id', personId),
+    fetchAllRows<WorkoutRow>(() =>
+      supabase.from('workouts').select(WORKOUT_COLUMNS).eq('person_id', personId).order('started_at').order('id'),
+    ),
+  ])
   if (ex.error) throw ex.error
   const names = new Map(ex.data.map((e) => [e.id as string, e.name as string]))
-  const rows: WorkoutRow[] = []
-  for (;;) {
-    const { data, error } = await supabase.from('workouts').select(WORKOUT_COLUMNS).eq('person_id', personId)
-      .order('started_at').order('id').range(rows.length, rows.length + PAGE - 1)
-    if (error) throw error
-    rows.push(...(data as unknown as WorkoutRow[]))
-    if (data.length < PAGE) break
-  }
   return logged(rows.map(fromRow), names, isoDay(new Date()))
 }
 
 /** Leaves out a workout still under way today. One from an earlier day that was never finished counts from its last set. */
-export function logged(all: Workout[], names: Map<string, string>, today: string): LoggedWorkout[] {
+function logged(all: Workout[], names: Map<string, string>, today: string): LoggedWorkout[] {
   return all.flatMap((w) => {
     const at = completedAt(w)
     if (!at || !w.lifts.length || (!w.finishedAt && w.day >= today)) return []

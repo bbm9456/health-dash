@@ -27,7 +27,7 @@ const SPECIALTY = /^(Genova|SpectraCell|Home meter|Telomeres)/
 const BODY = ['body_composition', 'Body measurements (Fit3D)']
 export const markerGroup = (b: Biomarker) => (SPECIALTY.test(b.category) ? 'specialty' : BODY.includes(b.category) ? 'body' : 'standard')
 const EVENT_AREA: Partial<Record<EventType, Area>> = { lab_draw: 'labs', dexa: 'body_scans', genetic_test: 'genetics' }
-export const eventArea = (t: EventType): Area => EVENT_AREA[t] ?? 'events'
+const eventArea = (t: EventType): Area => EVENT_AREA[t] ?? 'events'
 
 const round = (n: number | null, digits = 6) => (n == null ? null : +n.toPrecision(digits))
 const byDate = <T>(key: (x: T) => string) => (a: T, b: T) => key(a).localeCompare(key(b))
@@ -37,7 +37,7 @@ const range = (low: number | null, high: number | null) => (low == null && high 
 // ---------- what was being taken ----------
 const label = (i: Intervention) => [i.name, i.dose, i.frequency].filter(Boolean).join(' ')
 /** Entries with an unknown stop date are kept apart: they may or may not have been taken on the day. */
-export function intakeOn(items: Intervention[], date: string) {
+function intakeOn(items: Intervention[], date: string) {
   const started = items.filter((i) => i.started_on <= date).sort(byDate((i) => i.name))
   return {
     taking: started.filter((i) => !i.stop_date_unknown && (!i.stopped_on || i.stopped_on > date)),
@@ -77,7 +77,12 @@ export interface Marker {
 export function markers(d: HealthData): Marker[] {
   const by = new Map<string, Measurement[]>()
   // Same-day results go in id order, as the app reads them, so both pick the same latest value.
-  for (const m of [...d.measurements].sort(byDate((x) => x.id))) if (m.biomarker_id) by.set(m.biomarker_id, [...(by.get(m.biomarker_id) ?? []), m])
+  for (const m of [...d.measurements].sort(byDate((x) => x.id))) {
+    if (!m.biomarker_id) continue
+    const arr = by.get(m.biomarker_id)
+    if (arr) arr.push(m)
+    else by.set(m.biomarker_id, [m])
+  }
   return d.biomarkers.filter((b) => by.has(b.id)).map((b) => {
     const all = by.get(b.id)!, series = toSeries(all, b, d.conversions), charted = new Map(series.map((p) => [p.m.id, p]))
     const points = [...all].sort(byDate((m) => m.measured_on)).map((m): MarkerPoint => {
@@ -117,9 +122,13 @@ export function findMarkers(d: HealthData, all: Marker[], q: string): Marker[] {
 export function markerHistory(d: HealthData, found: Marker[]) {
   const dates = [...new Set(found.flatMap((m) => m.points.map((p) => p.date)))].sort()
   return {
-    markers: found.map(({ assessment: _, latest: __, ...m }) => ({
-      ...m, notes: d.notes.filter((n) => n.biomarker_id === m.biomarker_id || m.points.some((p) => p.id === n.measurement_id)).map(noteOut),
-    })),
+    markers: found.map((m) => {
+      const { assessment, latest, ...rest } = m
+      void assessment; void latest
+      return {
+        ...rest, notes: d.notes.filter((n) => n.biomarker_id === m.biomarker_id || m.points.some((p) => p.id === n.measurement_id)).map(noteOut),
+      }
+    }),
     taken_at_the_time: d.notShared.includes('supplements') ? 'not shared' : Object.fromEntries(dates.map((x) => [x, intakeText(d.interventions, x)])),
   }
 }
@@ -244,10 +253,12 @@ export const HOW_TO_READ = [
 ]
 export function summarize(d: HealthData, today: string) {
   const all = markers(d), standard = all.filter((m) => m.group === 'standard'), scans = bodyScans(d)
-  const now = intakeOn(d.interventions, today), yearAgo = `${+today.slice(0, 4) - 1}${today.slice(4)}`
+  const yPrev = +today.slice(0, 4) - 1
+  const yearAgo = `${yPrev}${today.slice(4) === '-02-29' && !(yPrev % 4 === 0 && (yPrev % 100 !== 0 || yPrev % 400 === 0)) ? '-02-28' : today.slice(4)}`
+  const now = intakeOn(d.interventions, today)
   const recorded = d.events.filter((e) => eventArea(e.event_type) === 'events').sort(byDate((e) => e.occurred_on)).reverse()
   const newest = [...d.measurements.map((m) => m.measured_on), ...d.events.map((e) => e.occurred_on)].sort().at(-1) ?? null
-  const line = ({ points: _, assessment: __, ...m }: Marker) => m
+  const line = (m: Marker) => { const { points, assessment, ...rest } = m; void points; void assessment; return rest }
   const old = standard.filter((m) => m.latest.date < yearAgo)
   return {
     created_on: today, newest_data: newest, person: { age: d.age, sex: d.sex },

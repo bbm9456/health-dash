@@ -1,0 +1,17 @@
+# Declares JWT verification per Edge Function so plain `supabase functions deploy`
+# never accidentally enables JWT checks on webhook, cron, or custom-key endpoints.
+
+[functions.extract-document]
+verify_jwt = true
+
+[functions.oura-connect]
+verify_jwt = true
+
+[functions.oura-webhook]
+verify_jwt = false
+
+[functions.oura-daily-sync]
+verify_jwt = false
+
+[functions.health-mcp]
+verify_jwt = false

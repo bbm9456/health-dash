@@ -39,7 +39,11 @@ export type SearchIndex = Entry[]
 
 export function buildSearchIndex(biomarkers: Biomarker[], aliases: Alias[]): SearchIndex {
   const byMarker = new Map<string, string[]>()
-  for (const a of aliases) byMarker.set(a.biomarker_id, [...(byMarker.get(a.biomarker_id) ?? []), a.alias])
+  for (const a of aliases) {
+    const arr = byMarker.get(a.biomarker_id)
+    if (arr) arr.push(a.alias)
+    else byMarker.set(a.biomarker_id, [a.alias])
+  }
   return biomarkers.map((b) => {
     const names = [...new Set([b.name, b.short_name ?? '', ...(byMarker.get(b.id) ?? [])].map(norm).filter(Boolean))]
     const synonyms = SYNONYMS[familyOf(b)] ?? []

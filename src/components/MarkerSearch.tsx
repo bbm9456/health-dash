@@ -5,7 +5,7 @@ import { fmtDate, fmtNum, useApp } from '../lib/app'
 import { markerGroup } from '../lib/health'
 import { buildSearchIndex, categoryLabel, categoryOf, searchMarkers } from '../lib/markerSearch'
 import { latestRows } from '../lib/series'
-import { fetchMeasurements, supabase } from '../lib/supabase'
+import { getMeasurements, getTargets } from '../lib/cache'
 import type { Biomarker, Measurement, Target } from '../lib/types'
 import { StatusBadge } from './StatusBadge'
 
@@ -41,8 +41,8 @@ export function MarkerSearch({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!personId) return
     let live = true
-    Promise.all([fetchMeasurements(personId), supabase.from('targets').select('*').eq('person_id', personId)])
-      .then(([meas, t]) => { if (t.error) throw t.error; if (live) setData({ meas, targets: (t.data ?? []) as Target[] }) })
+    Promise.all([getMeasurements(personId), getTargets(personId)])
+      .then(([meas, targets]) => { if (live) setData({ meas, targets }) })
       .catch(() => { if (live) setFailed(true) })
     return () => { live = false }
   }, [personId])

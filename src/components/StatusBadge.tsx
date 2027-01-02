@@ -1,19 +1,6 @@
 import { Check, Minus } from 'lucide-react'
+import { badgeTone, LEVEL_COLOR } from '../lib/charts'
 import { deviationText, statusText, type Assessment, type Level } from '../lib/series'
-
-const LEVEL_COLOR = ['var(--critical)', 'var(--warning)', 'var(--moderate)', 'var(--critical)']
-
-export function statusColor(a: Assessment): string {
-  if (a.status === 'none') return 'var(--axis)'
-  if (a.side) return LEVEL_COLOR[a.level]
-  return a.status === 'on_target' ? 'var(--good)' : 'var(--accent)'
-}
-
-function badgeTone(a: Assessment): string {
-  if (a.status === 'none') return ''
-  if (a.side) return ['', 'badge-warning', 'badge-moderate', 'badge-critical'][a.level] || 'badge-critical'
-  return a.status === 'on_target' ? 'badge-good' : 'badge-inrange'
-}
 
 /** Three bars that fill up with distance from the range. The words beside it carry the same meaning. */
 export function SeverityBars({ level }: { level: Level }) {

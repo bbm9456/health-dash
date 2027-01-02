@@ -7,7 +7,7 @@ type Period = Pick<Intervention, 'started_on' | 'stopped_on' | 'stop_date_unknow
 /** Taken from the pick list (a supplement, medication or peptide), as opposed to a routine. */
 export const isMed = (i: Intervention) => (CATALOG_KINDS as string[]).includes(i.kind)
 /** The separate schedules drawn on the timeline. Peptides get their own line and color. */
-export const SCHEDULES = [
+const SCHEDULES = [
   { key: 'meds', label: 'Supplements & meds', color: 'var(--s6)', has: (i: Intervention) => isMed(i) && i.kind !== 'peptide' },
   { key: 'peptides', label: 'Peptides', color: 'var(--s8)', has: (i: Intervention) => i.kind === 'peptide' },
 ]
@@ -21,7 +21,9 @@ export function groupPeriods(items: Intervention[]): Intervention[][] {
   const groups = new Map<string, Intervention[]>()
   for (const i of [...items].sort((a, b) => a.started_on.localeCompare(b.started_on))) {
     const key = i.catalog_id ?? i.id
-    groups.set(key, [...(groups.get(key) ?? []), i])
+    const arr = groups.get(key)
+    if (arr) arr.push(i)
+    else groups.set(key, [i])
   }
   return [...groups.values()]
 }
@@ -62,15 +64,19 @@ export const changeReason = (c: Change) => c.type === 'stop' ? c.item.stop_reaso
 const END = '9999-12-31'
 const endOf = (p: Period) => p.stop_date_unknown ? p.started_on : p.stopped_on ?? END
 
-/** Says what is wrong if this period would overlap another one of the same item, otherwise null. */
-export async function checkOverlap(catalogId: string, p: Period, except: string[] = []): Promise<string | null> {
-  const { data, error } = await supabase.from('interventions').select('id, started_on, stopped_on, stop_date_unknown').eq('catalog_id', catalogId)
-  if (error) throw error
-  const clash = ((data ?? []) as (Period & { id: string })[]).find((o) =>
+function overlapMessage(list: (Period & { id: string })[], p: Period, except: string[]): string | null {
+  const clash = list.find((o) =>
     !except.includes(o.id) && (p.started_on === o.started_on || (p.started_on < endOf(o) && o.started_on < endOf(p))))
   if (!clash) return null
   const until = isOngoing(clash) ? 'now' : clash.stop_date_unknown ? 'an unknown date' : fmtDate(clash.stopped_on)
   return `This overlaps the period already recorded from ${fmtDate(clash.started_on)} to ${until}.`
+}
+
+/** Says what is wrong if this period would overlap another one of the same item, otherwise null. */
+export async function checkOverlap(catalogId: string, p: Period, except: string[] = []): Promise<string | null> {
+  const { data, error } = await supabase.from('interventions').select('id, started_on, stopped_on, stop_date_unknown').eq('catalog_id', catalogId)
+  if (error) throw error
+  return overlapMessage((data ?? []) as (Period & { id: string })[], p, except)
 }
 
 /**
@@ -78,22 +84,22 @@ export async function checkOverlap(catalogId: string, p: Period, except: string[
  * so the change stays a change. Returns what is wrong, or null once saved.
  */
 export async function correctPeriod(item: Intervention, row: Partial<Intervention> & Period): Promise<string | null> {
-  const { data, error } = await supabase.from('interventions').select('*').eq('catalog_id', item.catalog_id!)
+  const { data, error } = await supabase.from('interventions').select('id, started_on, stopped_on, stop_date_unknown').eq('catalog_id', item.catalog_id!)
   if (error) throw error
-  const others = ((data ?? []) as Intervention[]).filter((o) => o.id !== item.id)
+  const all = (data ?? []) as (Period & { id: string })[]
+  const others = all.filter((o) => o.id !== item.id)
   const before = row.started_on === item.started_on ? undefined : others.find((o) => o.stopped_on === item.started_on)
   const after = !row.stopped_on || row.stopped_on === item.stopped_on ? undefined : others.find((o) => o.started_on === item.stopped_on)
   if (before && row.started_on <= before.started_on) return `This has to start after the earlier dose, which began ${fmtDate(before.started_on)}.`
   if (after?.stopped_on && row.stopped_on! >= after.stopped_on) return `This has to end before the next dose does, on ${fmtDate(after.stopped_on)}.`
-  const clash = await checkOverlap(item.catalog_id!, row, [item.id, ...(before ? [before.id] : []), ...(after ? [after.id] : [])])
+  const clash = overlapMessage(all, row, [item.id, ...(before ? [before.id] : []), ...(after ? [after.id] : [])])
   if (clash) return clash
   const updates: [string, Partial<Intervention>][] = [[item.id, row]]
   if (before) updates.push([before.id, { stopped_on: row.started_on }])
   if (after) updates.push([after.id, { started_on: row.stopped_on! }])
-  for (const [id, change] of updates) {
-    const { error: e } = await supabase.from('interventions').update(change).eq('id', id)
-    if (e) throw e
-  }
+  const results = await Promise.all(updates.map(([id, change]) => supabase.from('interventions').update(change).eq('id', id)))
+  const failed = results.find((r) => r.error)?.error
+  if (failed) throw failed
   return null
 }
 
@@ -105,9 +111,13 @@ export interface ScheduleStep {
 }
 
 /** A schedule as a series of steps, one per date on which anything changed. */
-export function scheduleSteps(items: Intervention[]): ScheduleStep[] {
+function scheduleSteps(items: Intervention[]): ScheduleStep[] {
   const byDate = new Map<string, Change[]>()
-  for (const c of changesOf(items)) byDate.set(c.date, [...(byDate.get(c.date) ?? []), c])
+  for (const c of changesOf(items)) {
+    const arr = byDate.get(c.date)
+    if (arr) arr.push(c)
+    else byDate.set(c.date, [c])
+  }
   const dates = [...byDate.keys()].sort()
   return dates.map((date, n) => ({
     date, changes: byDate.get(date)!, until: dates[n + 1] ?? null,

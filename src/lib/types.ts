@@ -69,10 +69,6 @@ export interface Variant {
   id: string; person_id: string; rsid: string | null; gene: string | null; genotype: string | null
   interpretation: string | null; significance: string | null; source: string | null
 }
-export interface DocumentRow {
-  id: string; person_id: string; storage_path: string; filename: string; mime_type: string | null
-  status: string; created_at: string
-}
 
 export const EVENT_LABELS: Record<EventType, string> = {
   visit: 'Doctor visit', lab_draw: 'Lab draw', imaging: 'Imaging', dexa: 'DEXA scan',

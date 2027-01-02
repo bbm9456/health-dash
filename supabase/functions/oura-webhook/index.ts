@@ -4,10 +4,13 @@
 import {
   getDb,
   getOuraCredentials,
+  OURA_WEBHOOK_DATA_TYPES,
   processPendingOuraEvents,
   timingSafeEqualStr,
   verifyOuraWebhookSignature,
 } from '../_shared/oura.ts'
+
+const ALLOWED_DATA_TYPES = new Set<string>(OURA_WEBHOOK_DATA_TYPES)
 
 interface EdgeRuntimeLike {
   waitUntil?: (p: Promise<unknown>) => void
@@ -27,7 +30,7 @@ Deno.serve(async (req) => {
     const challenge = url.searchParams.get('challenge') ?? ''
     const expected = Deno.env.get('OURA_WEBHOOK_VERIFICATION_TOKEN') ?? ''
 
-    if (!expected || !challenge || !timingSafeEqualStr(token, expected)) {
+    if (!expected || !challenge || !(await timingSafeEqualStr(token, expected))) {
       return json({ error: 'Invalid verification token' }, 401)
     }
     return json({ challenge }, 200)
@@ -60,6 +63,7 @@ Deno.serve(async (req) => {
       !payload.event_type ||
       !['create', 'update', 'delete'].includes(payload.event_type) ||
       !payload.data_type ||
+      !ALLOWED_DATA_TYPES.has(payload.data_type) ||
       !payload.object_id ||
       !payload.user_id
     ) {
@@ -67,6 +71,19 @@ Deno.serve(async (req) => {
     }
 
     const sql = getDb()
+    // Deduplicate identical webhook deliveries within the last 10 minutes.
+    const [dup] = await sql<{ id: number }[]>`
+      select id from private.oura_events
+      where event_type = ${payload.event_type}
+        and data_type = ${payload.data_type}
+        and object_id = ${payload.object_id}
+        and oura_user_id = ${payload.user_id}
+        and received_at > now() - interval '10 minutes'
+        and coalesce(event_time::text, '') = ${payload.event_time ?? ''}
+      limit 1
+    `
+    if (dup) return json({ ok: true, duplicate: true }, 200)
+
     await sql`
       insert into private.oura_events (event_type, data_type, object_id, oura_user_id, event_time, raw_payload)
       values (

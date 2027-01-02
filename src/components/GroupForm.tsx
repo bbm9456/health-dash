@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useApp } from '../lib/app'
@@ -20,7 +20,8 @@ export function GroupForm({ markers, start, onClose, onSaved, onDeleted }: {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const list = q.trim() ? searchMarkers(buildSearchIndex(markers, aliases), q).flatMap((s) => s.markers) : markers
+  const index = useMemo(() => buildSearchIndex(markers, aliases), [markers, aliases])
+  const list = useMemo(() => (q.trim() ? searchMarkers(index, q).flatMap((s) => s.markers) : markers), [index, markers, q])
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
   const label = (b: Biomarker) => b.short_name ?? b.name
 

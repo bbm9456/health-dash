@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Dna, Plus } from 'lucide-react'
-import { fetchVariants, supabase } from '../lib/supabase'
+import { supabase } from '../lib/supabase'
+import { getInterventions, getVariants, invalidatePerson } from '../lib/cache'
+import { useReview } from '../lib/reviewContext'
 import { fmtDate, today, useApp } from '../lib/app'
+import { yearsBefore } from '../lib/dates'
 import { genesForIntervention } from '../lib/genetics'
 import { changeReason, changesOf, changeText, doseText, groupPeriods, isOngoing } from '../lib/interventions'
 import { CATALOG_KINDS, KIND_LABELS, type CatalogItem, type Intervention, type InterventionKind, type Variant } from '../lib/types'
@@ -31,6 +34,7 @@ const findingsText = (found: Variant[]) => {
 
 export function SupplementsPage() {
   const { person } = useApp()
+  const { refresh: refreshReview } = useReview()
   const [catalog, setCatalog] = useState<CatalogItem[]>([])
   const [periods, setPeriods] = useState<Intervention[]>([])
   const [variants, setVariants] = useState<Variant[]>([])
@@ -42,19 +46,31 @@ export function SupplementsPage() {
   const [years, setYears] = useState(0)
   const [logLimit, setLogLimit] = useState(LOG_PAGE)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     if (!person) return
-    const [c, i, v] = await Promise.all([
-      supabase.from('intervention_catalog').select('*').eq('person_id', person.id).order('name'),
-      supabase.from('interventions').select('*').eq('person_id', person.id).in('kind', CATALOG_KINDS).order('started_on'),
-      fetchVariants(person.id).catch(() => []), // the page works without DNA findings
-    ])
-    const error = c.error ?? i.error
-    if (error) return setErr(error.message)
-    setErr(''); setCatalog((c.data ?? []) as CatalogItem[]); setPeriods((i.data ?? []) as Intervention[]); setVariants(v); setSelected(new Set())
-    setLoaded(true)
+    try {
+      if (force) invalidatePerson(person.id, 'interventions')
+      const [c, allInts, v] = await Promise.all([
+        supabase.from('intervention_catalog').select('*').eq('person_id', person.id).order('name'),
+        getInterventions(person.id),
+        getVariants(person.id).catch(() => []), // the page works without DNA findings
+      ])
+      if (c.error) throw c.error
+      const meds = allInts.filter((x) => (CATALOG_KINDS as string[]).includes(x.kind)).sort((a, b) => a.started_on.localeCompare(b.started_on))
+      setErr(''); setCatalog((c.data ?? []) as CatalogItem[]); setPeriods(meds); setVariants(v); setSelected(new Set())
+    } catch (e) {
+      setErr((e as { message?: string }).message ?? 'Could not load supplements.')
+    } finally {
+      setLoaded(true)
+    }
   }, [person])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let active = true
+    const run = async () => { if (active) await load(false) }
+    void run()
+    return () => { active = false }
+  }, [load])
+  const onMutated = useCallback(() => { void load(true); void refreshReview() }, [load, refreshReview])
 
   const itemById = useMemo(() => new Map(catalog.map((c) => [c.id, c])), [catalog])
   const current = useMemo(() => periods.filter(isOngoing).sort((a, b) => a.name.localeCompare(b.name)), [periods])
@@ -63,11 +79,16 @@ export function SupplementsPage() {
 
   const from = useMemo(() => {
     const now = today()
-    const yearsAgo = (n: number) => `${Number(now.slice(0, 4)) - n}${now.slice(4) === '-02-29' ? '-02-28' : now.slice(4)}`
-    if (years) return yearsAgo(years)
+    if (years) return yearsBefore(now, years)
     const first = periods[0]?.started_on
-    return first && first < yearsAgo(1) ? first : yearsAgo(1)
+    const fallback = yearsBefore(now, 1)
+    return first && first < fallback ? first : fallback
   }, [periods, years])
+  const lastPeriodByCatalog = useMemo(() => {
+    const m = new Map<string, Intervention>()
+    for (const p of periods) if (p.catalog_id) m.set(p.catalog_id, p)
+    return m
+  }, [periods])
   const visibleRows = rows.filter((r) => r.some((i) => isOngoing(i) || (i.stop_date_unknown ? i.started_on : i.stopped_on!) >= from))
   const visibleChanges = changes.filter((c) => c.date >= from)
 
@@ -75,7 +96,7 @@ export function SupplementsPage() {
   if (err) return <div className="err">Couldn't load supplements: {err}</div>
   if (!loaded) return <CardSkeleton rows={6} />
 
-  const lastPeriod = (c: CatalogItem) => periods.filter((p) => p.catalog_id === c.id).at(-1)
+  const lastPeriod = (c: CatalogItem) => lastPeriodByCatalog.get(c.id)
   const list = catalog.filter((c) => showHidden || !c.hidden)
   const hiddenCount = catalog.filter((c) => c.hidden).length
   const setHidden = async (c: CatalogItem, hidden: boolean) => {
@@ -214,12 +235,12 @@ export function SupplementsPage() {
         )}
       </div>
 
-      {dialog?.type === 'start' && <StartForm item={dialog.item} onClose={close} onSaved={load} />}
-      {dialog?.type === 'dose' && <ChangeDoseForm current={dialog.period} onClose={close} onSaved={load} />}
-      {dialog?.type === 'stop' && <StopForm items={dialog.periods} onClose={close} onSaved={load} />}
-      {dialog?.type === 'ingredients' && <IngredientsForm period={dialog.period} brand={itemById.get(dialog.period.catalog_id ?? '')?.brand ?? null} onClose={close} onSaved={load} />}
-      {dialog?.type === 'edit' && <InterventionForm item={dialog.period} onClose={close} onSaved={load} />}
-      {dialog?.type === 'catalog' && <CatalogForm item={dialog.item} used={!!dialog.item && !!lastPeriod(dialog.item)} onClose={close} onSaved={load} />}
+      {dialog?.type === 'start' && <StartForm item={dialog.item} onClose={close} onSaved={onMutated} />}
+      {dialog?.type === 'dose' && <ChangeDoseForm current={dialog.period} onClose={close} onSaved={onMutated} />}
+      {dialog?.type === 'stop' && <StopForm items={dialog.periods} onClose={close} onSaved={onMutated} />}
+      {dialog?.type === 'ingredients' && <IngredientsForm period={dialog.period} brand={itemById.get(dialog.period.catalog_id ?? '')?.brand ?? null} onClose={close} onSaved={onMutated} />}
+      {dialog?.type === 'edit' && <InterventionForm item={dialog.period} onClose={close} onSaved={onMutated} />}
+      {dialog?.type === 'catalog' && <CatalogForm item={dialog.item} used={!!dialog.item && !!lastPeriod(dialog.item)} onClose={close} onSaved={onMutated} />}
     </div>
   )
 }

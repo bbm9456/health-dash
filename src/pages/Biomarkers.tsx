@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, SlidersHorizontal, Upload } from 'lucide-react'
-import { fetchMeasurements, supabase } from '../lib/supabase'
+import { getMeasurements, getTargets, invalidatePerson } from '../lib/cache'
 import { fmtDate, fmtNum, useApp } from '../lib/app'
 import type { Biomarker, Measurement, Target } from '../lib/types'
 import { RangeGauge } from '../components/RangeGauge'
 import { Sparkline } from '../components/SeriesChart'
 import { CardSkeleton } from '../components/Skeleton'
-import { StatusBadge, statusColor } from '../components/StatusBadge'
+import { StatusBadge } from '../components/StatusBadge'
+import { statusColor } from '../lib/charts'
 import { TargetForm } from '../components/TargetForm'
 import { currentTarget, latestRows, needsAttention, rangeText, type Row } from '../lib/series'
 import { AREAS, inArea } from '../lib/areas'
@@ -44,7 +45,9 @@ export function BiomarkersPage() {
   const [targets, setTargets] = useState<Target[]>([])
   const [q, setQ] = useState('')
   const [only, setOnly] = useState<'all' | 'attention'>('all')
-  const [loaded, setLoaded] = useState(false)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
+  const [err, setErr] = useState('')
+  const loaded = loadedFor === (person?.id ?? null)
 
   const [rangeFor, setRangeFor] = useState<Biomarker | null>(null)
   const [params, setParams] = useSearchParams()
@@ -58,16 +61,19 @@ export function BiomarkersPage() {
 
   useEffect(() => {
     if (!person) return
-    setLoaded(false)
-    void Promise.all([
-      fetchMeasurements(person.id),
-      supabase.from('targets').select('*').eq('person_id', person.id),
-    ]).then(([m, t]) => { setMeas(m); setTargets((t.data ?? []) as Target[]); setLoaded(true) })
+    let active = true
+    void Promise.all([getMeasurements(person.id), getTargets(person.id)]).then(([m, t]) => {
+      if (!active) return
+      setMeas(m); setTargets(t); setErr(''); setLoadedFor(person.id)
+    }).catch((e) => {
+      if (active) { setErr((e as { message?: string }).message ?? 'Could not load biomarkers.'); setLoadedFor(person.id) }
+    })
+    return () => { active = false }
   }, [person])
   const reloadTargets = useCallback(async () => {
     if (!person) return
-    const { data } = await supabase.from('targets').select('*').eq('person_id', person.id)
-    if (data) setTargets(data as Target[])
+    invalidatePerson(person.id, 'targets')
+    try { setTargets(await getTargets(person.id)) } catch { /* ignore */ }
   }, [person])
 
   const allRows = useMemo(() => latestRows(meas, targets, biomarkers, conversions), [meas, targets, biomarkers, conversions])
@@ -82,11 +88,21 @@ export function BiomarkersPage() {
 
   const index = useMemo(() => buildSearchIndex(allRows.map((r) => r.b), aliases), [allRows, aliases])
   const found = useMemo(() => (q.trim() ? new Set(searchMarkers(index, q).flatMap((s) => s.markers.map((b) => b.id))) : null), [index, q])
-  const shown = rows.filter((r) => (!found || found.has(r.b.id))
-    && (only === 'all' || needsAttention(r.status)))
-  const groups: { key: string; title: string; rows: Row[] }[] = sortKey
-    ? [{ key: 'sorted', title: SORT_LABEL[sortKey][asc ? 1 : 0], rows: sortRows(shown, sortKey, asc) }]
-    : [...new Set(shown.map((r) => categoryOf(r.b)))].map((c) => ({ key: c, title: categoryLabel(c), rows: shown.filter((r) => categoryOf(r.b) === c) }))
+  const shown = useMemo(
+    () => rows.filter((r) => (!found || found.has(r.b.id)) && (only === 'all' || needsAttention(r.status))),
+    [rows, found, only],
+  )
+  const groups = useMemo<{ key: string; title: string; rows: Row[] }[]>(() => {
+    if (sortKey) return [{ key: 'sorted', title: SORT_LABEL[sortKey][asc ? 1 : 0], rows: sortRows(shown, sortKey, asc) }]
+    const byCat = new Map<string, Row[]>()
+    for (const r of shown) {
+      const c = categoryOf(r.b)
+      const list = byCat.get(c)
+      if (list) list.push(r)
+      else byCat.set(c, [r])
+    }
+    return [...byCat.entries()].map(([c, rs]) => ({ key: c, title: categoryLabel(c), rows: rs }))
+  }, [shown, sortKey, asc])
   const sortHead = (key: SortKey, label: string) => (
     <th aria-sort={sortKey === key ? (asc ? 'ascending' : 'descending') : undefined}>
       <button type="button" className="sorthead" onClick={() => setSort(key, sortKey === key && !asc)}>
@@ -95,7 +111,7 @@ export function BiomarkersPage() {
       </button>
     </th>
   )
-  const attention = rows.filter((r) => needsAttention(r.status)).length
+  const attention = useMemo(() => rows.filter((r) => needsAttention(r.status)).length, [rows])
 
   if (!person) return null
   return (
@@ -108,7 +124,9 @@ export function BiomarkersPage() {
         <Link to="/import"><button type="button" className="primary"><Upload size={15} /> Import results</button></Link>
       </div>
 
-      {!loaded ? (
+      {err ? (
+        <div className="err">Could not load biomarkers: {err}</div>
+      ) : !loaded ? (
         <CardSkeleton rows={7} />
       ) : allRows.length === 0 ? (
         <div className="card" style={{ padding: '32px 24px', textAlign: 'center' }}>

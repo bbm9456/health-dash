@@ -10,7 +10,6 @@
 import {
   ensureWebhookSubscriptions,
   getDb,
-  getValidAccessToken,
   processPendingOuraEvents,
   shiftDaysIso,
   syncOuraRange,
@@ -32,7 +31,7 @@ Deno.serve(async (req) => {
 
   const auth = req.headers.get('Authorization') ?? ''
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
-  if (!token || !timingSafeEqualStr(token, cronSecret)) {
+  if (!token || !(await timingSafeEqualStr(token, cronSecret))) {
     return json({ error: 'Unauthorized' }, 401)
   }
 
@@ -54,8 +53,7 @@ Deno.serve(async (req) => {
     for (const c of connections) {
       try {
         // Proactively rotate tokens expiring within 5 days so single-use refresh tokens stay healthy
-        await getValidAccessToken(sql, c.person_id, 5 * 86400)
-        const summary = await syncOuraRange(sql, c.person_id, startDate, today, true)
+        const summary = await syncOuraRange(sql, c.person_id, startDate, today, true, 5 * 86400)
         synced.push({ person_id: c.person_id, ok: true, records: summary.recordsStored })
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)

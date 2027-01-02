@@ -15,11 +15,16 @@ function db() {
     // The project's own connection is used once, to fetch the ai_reader password from Vault.
     const url = new URL(Deno.env.get('SUPABASE_DB_URL')!)
     const setup = postgres(url.toString(), { max: 1, prepare: false })
-    const [row] = await setup`select decrypted_secret from vault.decrypted_secrets where name = 'ai_reader_password'`
-    await setup.end()
+    let secret: string
+    try {
+      const [row] = await setup`select decrypted_secret from vault.decrypted_secrets where name = 'ai_reader_password'`
+      secret = row.decrypted_secret
+    } finally {
+      await setup.end()
+    }
     return postgres({
-      host: url.hostname, port: Number(url.port), database: url.pathname.slice(1), username: 'ai_reader', password: row.decrypted_secret,
-      ssl: 'prefer', max: 3, idle_timeout: 20, prepare: false,
+      host: url.hostname, port: Number(url.port), database: url.pathname.slice(1), username: 'ai_reader', password: secret,
+      ssl: 'require', max: 3, idle_timeout: 20, prepare: false,
     })
   })()
   pool.catch(() => { pool = null })
@@ -60,12 +65,19 @@ async function load(tx: postgres.TransactionSql, session: Session, personId: str
       from public.wearable_daily w where w.person_id = ${person.person_id} and w.day >= ${days.from}::date and w.day <= ${days.to ?? '9999-12-31'}::date`
     data.wearables = rows
   }
-  const [shared] = await tx`select
-    (select coalesce(jsonb_agg(to_jsonb(b) order by b.sort_order, b.name), '[]') from public.biomarkers b) biomarkers,
-    (select coalesce(jsonb_agg(to_jsonb(c)), '[]') from public.unit_conversions c) conversions,
-    (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'specialty', p.specialty)), '[]') from public.practitioners p) practitioners,
-    (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name)), '[]') from public.facilities f) facilities`
-  return { person, data: Object.assign(data, shared) as HealthData }
+  const needBiomarkers = parts.includes('measurements') || parts.includes('targets') || !!days
+  const needConversions = parts.includes('measurements')
+  const needPractitioners = parts.includes('events') || parts.includes('interventions')
+  const needFacilities = parts.includes('events')
+  if (needBiomarkers || needConversions || needPractitioners || needFacilities) {
+    const [shared] = await tx`select
+      case when ${needBiomarkers} then (select coalesce(jsonb_agg(to_jsonb(b) order by b.sort_order, b.name), '[]') from public.biomarkers b) else '[]'::jsonb end biomarkers,
+      case when ${needConversions} then (select coalesce(jsonb_agg(to_jsonb(c)), '[]') from public.unit_conversions c) else '[]'::jsonb end conversions,
+      case when ${needPractitioners} then (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'specialty', p.specialty)), '[]') from public.practitioners p) else '[]'::jsonb end practitioners,
+      case when ${needFacilities} then (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name)), '[]') from public.facilities f) else '[]'::jsonb end facilities`
+    Object.assign(data, shared)
+  }
+  return { person, data }
 }
 
 const today = () => new Date().toISOString().slice(0, 10)
@@ -129,7 +141,7 @@ function buildServer(hash: string, session: Session) {
     }), ['measurements', 'targets'], null, (d, a) => {
       const q = a.query?.toLowerCase()
       const p = page(markers(d).filter((m) => (!a.group || m.group === a.group) && (!a.outside_range_only || m.assessment?.side) && (!q || `${m.name} ${m.panel}`.toLowerCase().includes(q)))
-        .map(({ points: _, assessment: __, ...m }) => m), a)
+        .map((m) => { const { points, assessment, ...rest } = m; void points; void assessment; return rest }), a)
       return [p, p.items.length]
     })
 
@@ -206,10 +218,10 @@ const refuse = (status: number, message: string, headers: Record<string, string>
   new Response(JSON.stringify({ error: message }), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 
 Deno.serve(async (req) => {
-  const key = req.headers.get('x-api-key') ?? req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? ''
-  if (!/^hdk_[A-Za-z0-9_-]{43}$/.test(key.trim())) return refuse(401, 'A Health Dash AI key is needed.', { 'WWW-Authenticate': 'Bearer' })
+  const key = req.headers.get('x-api-key')?.trim() || req.headers.get('authorization')?.replace(/^Bearer\s+/i, '').trim() || ''
+  if (!/^hdk_[A-Za-z0-9_-]{43}$/.test(key)) return refuse(401, 'A Health Dash AI key is needed.', { 'WWW-Authenticate': 'Bearer' })
   try {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key.trim()))
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
     const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
     const [{ session }] = await asKey(hash, 'read only', (tx) => tx<{ session: Session | null }[]>`select private.ai_session() session`)
     if (!session) return refuse(401, 'This key is not valid, has expired or was revoked.', { 'WWW-Authenticate': 'Bearer' })

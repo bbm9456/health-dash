@@ -13,13 +13,13 @@ import {
   Zap,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { getInterventions, getOuraConnection, getTargets, invalidatePerson } from '../lib/cache'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import { changesOf, changeText } from '../lib/interventions'
 import { currentTarget, rangeText } from '../lib/series'
 import type { Intervention, Note, Target } from '../lib/types'
 import {
   compareToBaseline,
-  fetchOuraConnection,
   fetchWearableDaily,
   fetchWearableRecords,
   fmtClockHours,
@@ -60,6 +60,7 @@ export function SleepPage() {
   const [range, setRange] = useState<RangeKey>('90d')
   const [showMarkers, setShowMarkers] = useState(true)
   const [showRaw, setShowRaw] = useState(false)
+  const [rawLoaded, setRawLoaded] = useState(false)
   const [rawFilter, setRawFilter] = useState('all')
   const [targetSlug, setTargetSlug] = useState<string | null>(null)
   const [noteSlug, setNoteSlug] = useState('oura_hrv')
@@ -69,41 +70,57 @@ export function SleepPage() {
   const [err, setErr] = useState('')
 
   const bmBySlug = useMemo(() => new Map(biomarkers.map((b) => [b.slug, b])), [biomarkers])
+  const rangeDays = RANGES.find((r) => r.k === range)!.days
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     if (!person) return
     try {
-      const [c, d, r, t, n, i] = await Promise.all([
-        fetchOuraConnection(person.id),
-        fetchWearableDaily(person.id),
-        fetchWearableRecords(person.id, { limit: 150 }),
-        supabase.from('targets').select('*').eq('person_id', person.id),
+      if (force) invalidatePerson(person.id, 'oura_connection', 'targets', 'interventions')
+      // Fetch only the selected range plus 75 days of baseline padding; 'all' fetches full history.
+      const sinceDay = rangeDays > 0 ? shiftIsoDays(today(), -(rangeDays + 75)) : undefined
+      const [c, d, t, n, i] = await Promise.all([
+        getOuraConnection(person.id),
+        fetchWearableDaily(person.id, sinceDay ? { sinceDay } : undefined),
+        getTargets(person.id),
         supabase.from('notes').select('*').eq('person_id', person.id).order('noted_on', { ascending: false }),
-        supabase.from('interventions').select('*').eq('person_id', person.id),
+        getInterventions(person.id),
       ])
+      if (n.error) throw n.error
       setConn(c)
       setDaily(d)
-      setRecords(r)
-      setTargets((t.data ?? []) as Target[])
+      setTargets(t)
       setNotes((n.data ?? []) as Note[])
-      setInts((i.data ?? []) as Intervention[])
+      setInts(i)
       setErr('')
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not load wearable data')
     }
     setLoaded(true)
-  }, [person])
+  }, [person, rangeDays])
 
   useEffect(() => {
-    void load()
+    let active = true
+    const run = async () => { if (active) await load(false) }
+    void run()
+    return () => { active = false }
   }, [load])
+
+  // Lazy-load raw JSONB wearable records only when the user opens the inspector.
+  useEffect(() => {
+    if (!showRaw || rawLoaded || !person) return
+    let active = true
+    void fetchWearableRecords(person.id, { limit: 150 })
+      .then((r) => { if (active) { setRecords(r); setRawLoaded(true) } })
+      .catch(() => {})
+    return () => { active = false }
+  }, [showRaw, rawLoaded, person])
 
   const bySlug = useMemo(() => {
     const map = new Map<string, WearableDaily[]>()
     for (const row of daily) {
-      const arr = map.get(row.metric_slug) ?? []
-      arr.push(row)
-      map.set(row.metric_slug, arr)
+      const arr = map.get(row.metric_slug)
+      if (arr) arr.push(row)
+      else map.set(row.metric_slug, [row])
     }
     return map
   }, [daily])
@@ -114,27 +131,31 @@ export function SleepPage() {
     return max || today()
   }, [daily])
 
-  const rangeDays = RANGES.find((r) => r.k === range)!.days
   const cutoffDay = rangeDays > 0 ? shiftIsoDays(latestDay, -(rangeDays - 1)) : ''
 
-  const seriesOf = useCallback(
-    (slug: string) => {
+  const chartSeries = useMemo(() => {
+    const slugs = ['oura_hrv', 'oura_lowest_hr', 'oura_sleep_duration', 'oura_bedtime_start', 'oura_temp_deviation', 'oura_spo2', 'oura_stress_high'] as const
+    const map = new Map<string, ReturnType<typeof withRollingAvg>>()
+    for (const slug of slugs) {
       const full = withRollingAvg(bySlug.get(slug) ?? [], 7)
-      return cutoffDay ? full.filter((p) => p.day >= cutoffDay) : full
-    },
-    [bySlug, cutoffDay],
-  )
+      map.set(slug, cutoffDay ? full.filter((p) => p.day >= cutoffDay) : full)
+    }
+    return map
+  }, [bySlug, cutoffDay])
 
-  const targetStepsOf = useCallback(
-    (slug: string) => {
-      const bm = bmBySlug.get(slug)
-      if (!bm) return []
-      return targets
+  const chartTargets = useMemo(() => {
+    const map = new Map<string, { from: string; low: number | null; high: number | null }[]>()
+    for (const [slug, bm] of bmBySlug) {
+      const list = targets
         .filter((t) => t.biomarker_id === bm.id)
         .map((t) => ({ from: t.effective_from, low: t.target_low, high: t.target_high }))
-    },
-    [bmBySlug, targets],
-  )
+      if (list.length) map.set(slug, list)
+    }
+    return map
+  }, [bmBySlug, targets])
+
+  const seriesOf = (slug: string) => chartSeries.get(slug) ?? []
+  const targetStepsOf = (slug: string) => chartTargets.get(slug) ?? []
 
   const currentTargetOf = useCallback(
     (slug: string) => {
@@ -208,8 +229,9 @@ export function SleepPage() {
   }
 
   const delNote = async (id: string) => {
-    await supabase.from('notes').delete().eq('id', id)
-    void load()
+    const { error } = await supabase.from('notes').delete().eq('id', id)
+    if (error) return setErr(error.message)
+    setNotes((cur) => cur.filter((x) => x.id !== id))
   }
 
   const quickSync = async () => {
@@ -218,7 +240,8 @@ export function SleepPage() {
     setErr('')
     try {
       await syncOura(person.id, 'recent', 14)
-      await load()
+      setRawLoaded(false)
+      await load(true)
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Sync failed')
     }
@@ -284,7 +307,7 @@ export function SleepPage() {
             <ul className="muted small" style={{ paddingLeft: 18, margin: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
               <li>Nightly HRV and lowest heart rate come from primary sleep periods (not Oura's 0–100 readiness contributor scores).</li>
               <li>Skin temperature is tracked as a deviation from your own baseline (°C), not an absolute body temperature.</li>
-              <li>Oura data is stored separately from lab measurements and is never exposed to AI access keys.</li>
+              <li>Oura data is stored separately from lab measurements and is only shared with AI access keys if you include Wearables for that key.</li>
               <li>Sleep and readiness sync once you open the Oura app on your phone.</li>
             </ul>
           </div>
@@ -607,7 +630,7 @@ export function SleepPage() {
               <button type="button" className="link" onClick={() => setShowRaw((s) => !s)} style={{ color: 'var(--ink)' }}>
                 {showRaw ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                 <b>All synced Oura records</b>
-                <span className="muted xs">({records.length} most recent raw records)</span>
+                <span className="muted xs">({rawLoaded ? `${records.length} most recent raw records` : 'click to load'})</span>
               </button>
               {showRaw && (
                 <select style={{ width: 'auto' }} value={rawFilter} onChange={(e) => setRawFilter(e.target.value)} aria-label="Filter raw data type">
@@ -618,32 +641,37 @@ export function SleepPage() {
             </div>
             {showRaw && (
               <div className="scroll" style={{ marginTop: 12 }}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Day</th>
-                      <th>Type</th>
-                      <th>Fields</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredRaw.map((r) => (
-                      <tr key={r.id}>
-                        <td className="num small muted" style={{ whiteSpace: 'nowrap' }}>{r.day ? fmtDate(r.day) : '–'}</td>
-                        <td><span className="badge">{r.data_type}</span></td>
-                        <td className="xs muted" style={{ maxWidth: 640, overflowWrap: 'anywhere' }}>
-                          <code>{JSON.stringify(r.payload).slice(0, 260)}{JSON.stringify(r.payload).length > 260 ? '…' : ''}</code>
-                        </td>
+                {!rawLoaded ? <div className="muted small">Loading raw records…</div> : (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Day</th>
+                        <th>Type</th>
+                        <th>Fields</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {filteredRaw.map((r) => {
+                        const raw = JSON.stringify(r.payload)
+                        return (
+                          <tr key={r.id}>
+                            <td className="num small muted" style={{ whiteSpace: 'nowrap' }}>{r.day ? fmtDate(r.day) : '–'}</td>
+                            <td><span className="badge">{r.data_type}</span></td>
+                            <td className="xs muted" style={{ maxWidth: 640, overflowWrap: 'anywhere' }}>
+                              <code>{raw.length > 260 ? `${raw.slice(0, 260)}…` : raw}</code>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                )}
               </div>
             )}
           </div>
 
           {/* Compact connection & backfill manager */}
-          <OuraConnectionCard compact onSynced={load} />
+          <OuraConnectionCard compact initialConnection={conn} onSynced={() => { setRawLoaded(false); void load(true) }} />
         </>
       )}
 
@@ -655,7 +683,7 @@ export function SleepPage() {
           current={currentTarget(targets, targetBm.id)}
           history={targets.filter((t) => t.biomarker_id === targetBm.id)}
           onClose={() => setTargetSlug(null)}
-          onSaved={load}
+          onSaved={() => void load(true)}
         />
       )}
     </div>

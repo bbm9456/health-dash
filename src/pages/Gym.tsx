@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { Check, ChevronLeft, Minus, Plus } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { fmtDate, today } from '../lib/app'
+import { fmtDate, today } from '../lib/dates'
 import { GymStore } from '../lib/gymStore'
 import { rememberGymUser } from '../lib/gymUser'
 import {
@@ -68,6 +68,8 @@ function Gym({ userId, who, signedIn }: { userId: string; who: Who; signedIn: bo
   const [openId, setOpenId] = useState<string | null>(() => activeWorkout(data.workouts)?.id ?? null)
   const [openLift, setOpenLift] = useState<string | null>(null)
   const [undo, setUndo] = useState<Undo | null>(null)
+
+  useEffect(() => () => store.dispose(), [store])
 
   useEffect(() => {
     if (!signedIn) return
@@ -155,31 +157,52 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
   const { data } = store.get()
   const [pick, setPick] = useState<string | null>(null)
   const [name, setName] = useState('')
-  const total = weekGoal(data.workouts, today(), null)
-  const left = daysLeft(today())
-  // Once last week had reached the target by this weekday, the target mark already shows it.
-  const byNow = lastWeekByNow(data.workouts, today())
-  const then = byNow < total.target ? byNow : 0
-  const thenAt = then / Math.max(total.done, total.target, 1) * 96
-  const ahead = Math.round(total.done - then)
-  const plans = data.plans.filter((p) => !p.archived)
-  const past = data.workouts.filter((w) => w.lifts.some((l) => doneVolume(l) > 0))
-    .sort((a, b) => b.day.localeCompare(a.day) || b.startedAt.localeCompare(a.startedAt))
-  const lifts = data.exercises.map((e) => ({ e, goal: weekGoal(data.workouts, today(), e.id) }))
-    .sort((a, b) => (b.goal.target - b.goal.done) - (a.goal.target - a.goal.done) || a.e.name.localeCompare(b.e.name))
-  // A target holds until it is matched, so a lift dropped from every workout and not done for a month stops asking for volume.
-  const recent = weekOf(today(), 4)
-  const current = new Set([...plans.flatMap((p) => p.exerciseIds), ...past.filter((w) => w.day >= recent).flatMap((w) => w.lifts.map((l) => l.exerciseId))])
-  const groups = [
-    { title: 'Still to do', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && current.has(e.id)) },
-    { title: 'Past target', lifts: lifts.filter(({ goal: g }) => g.target > 0 && g.done > g.target) },
-    { title: 'No target yet', lifts: lifts.filter(({ goal: g }) => g.target === 0) },
-    { title: 'Not in use', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && !current.has(e.id)) },
-  ]
-  // The solid button: the workout under way, or else the one not done for longest.
-  const lastDay = (p: Plan) => past.find((w) => w.planId === p.id)?.day ?? ''
-  const next = plans.find((p) => activeWorkout(data.workouts, p.id)) ?? [...plans].sort((a, b) => lastDay(a).localeCompare(lastDay(b)))[0]
-  const older = (g: Goal) => g.from !== null && g.from !== weekOf(today(), 1)
+  const day = today()
+  const left = daysLeft(day)
+  const { total, then, thenAt, ahead, plans, past, groups, next, lastDayByPlan, lastSetByExercise } = useMemo(() => {
+    const totalGoal = weekGoal(data.workouts, day, null)
+    const byNow = lastWeekByNow(data.workouts, day)
+    // Once last week had reached the target by this weekday, the target mark already shows it.
+    const thenVal = byNow < totalGoal.target ? byNow : 0
+    const thenPos = thenVal / Math.max(totalGoal.done, totalGoal.target, 1) * 96
+    const aheadVal = Math.round(totalGoal.done - thenVal)
+    const activePlans = data.plans.filter((p) => !p.archived)
+    const pastWorkouts = data.workouts
+      .filter((w) => w.lifts.some((l) => doneVolume(l) > 0))
+      .sort((a, b) => b.day.localeCompare(a.day) || b.startedAt.localeCompare(a.startedAt))
+    // Single pass over sorted pastWorkouts for both plan last-done days and exercise latest sets.
+    const planDays = new Map<string, string>()
+    const exSets = new Map<string, GymSet>()
+    for (const w of pastWorkouts) {
+      if (w.planId && !planDays.has(w.planId)) planDays.set(w.planId, w.day)
+      for (const l of w.lifts) {
+        if (!exSets.has(l.exerciseId) && l.sets.some((s) => s.done)) {
+          exSets.set(l.exerciseId, l.sets[0])
+        }
+      }
+    }
+    const lifts = data.exercises.map((e) => ({ e, goal: weekGoal(data.workouts, day, e.id) }))
+      .sort((a, b) => (b.goal.target - b.goal.done) - (a.goal.target - a.goal.done) || a.e.name.localeCompare(b.e.name))
+    // A target holds until it is matched, so a lift dropped from every workout and not done for a month stops asking for volume.
+    const recent = weekOf(day, 4)
+    const current = new Set([...activePlans.flatMap((p) => p.exerciseIds), ...pastWorkouts.filter((w) => w.day >= recent).flatMap((w) => w.lifts.map((l) => l.exerciseId))])
+    const liftGroups = [
+      { title: 'Still to do', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && current.has(e.id)) },
+      { title: 'Past target', lifts: lifts.filter(({ goal: g }) => g.target > 0 && g.done > g.target) },
+      { title: 'No target yet', lifts: lifts.filter(({ goal: g }) => g.target === 0) },
+      { title: 'Not in use', lifts: lifts.filter(({ e, goal: g }) => g.target > 0 && g.done <= g.target && !current.has(e.id)) },
+    ]
+    // The solid button: the workout under way, or else the one not done for longest.
+    const nextPlan = activePlans.find((p) => activeWorkout(data.workouts, p.id))
+      ?? [...activePlans].sort((a, b) => (planDays.get(a.id) ?? '').localeCompare(planDays.get(b.id) ?? ''))[0]
+    return {
+      total: totalGoal, then: thenVal, thenAt: thenPos, ahead: aheadVal,
+      plans: activePlans, past: pastWorkouts, groups: liftGroups, next: nextPlan,
+      lastDayByPlan: planDays, lastSetByExercise: exSets,
+    }
+  }, [data.workouts, data.plans, data.exercises, day])
+  const lastDay = (p: Plan) => lastDayByPlan.get(p.id) ?? ''
+  const older = (g: Goal) => g.from !== null && g.from !== weekOf(day, 1)
 
   const start = (plan: Plan) => {
     const active = activeWorkout(data.workouts, plan.id)
@@ -263,12 +286,12 @@ function HomeScreen({ store, who, status, onUndo, onOpen }: {
           <h2>{g.title}</h2>
           <div className="gym-list">
             {g.lifts.map(({ e, goal }) => {
-              const like = lastTime(data.workouts, e.id, { id: '', planId: null, day: '9999-12-31', startedAt: '' })?.lift.sets[0]
+              const like = lastSetByExercise.get(e.id)
               const sets = setsToPass(goal, like)
               return (
                 <div key={e.id} className={pick === e.id ? 'open' : ''}>
                   <button type="button" className="gym-goal" aria-expanded={pick === e.id} onClick={() => setPick(pick === e.id ? null : e.id)}>
-                    <span className="gym-row"><strong>{e.name}</strong><span className={goal.target && goal.done > goal.target ? 'gym-up num' : 'num'}>{goal.target ? standing(goal) : `${fmtLb(goal.done)} lb`}</span></span>
+                    <span className="gym-row"><strong>{e.name}</strong><span className="num">{goal.target ? standing(goal) : `${fmtLb(goal.done)} lb`}</span></span>
                     {goal.target > 0 && <GoalBar goal={goal} small />}
                     {goal.target > 0 && <span className="gym-dim num">{fmtLb(goal.done)} of {fmtLb(goal.target)} lb{like && sets > 0 && `, about ${sets} more ${sets === 1 ? 'set' : 'sets'} of ${setLabel(like.parts)}`}</span>}
                   </button>
@@ -552,7 +575,12 @@ function Rest({ from }: { from: number | null }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (from === null) return
-    const t = window.setInterval(() => setNow(Date.now()), 1000)
+    if (Math.floor((Date.now() - from) / 1000) > 1200) return
+    const t = window.setInterval(() => {
+      const cur = Date.now()
+      setNow(cur)
+      if (Math.floor((cur - from) / 1000) > 1200) window.clearInterval(t)
+    }, 1000)
     return () => window.clearInterval(t)
   }, [from])
   if (from === null) return null
@@ -565,22 +593,27 @@ function Stepper({ id, label, value, step, onChange }: {
   id: string; label: string; value: number; step: number; onChange: (fn: (n: number) => number) => void
 }) {
   const [typed, setTyped] = useState<string | null>(null)
-  const timer = useRef<number | undefined>(undefined)
+  const delayRef = useRef<number | undefined>(undefined)
+  const repeatRef = useRef<number | undefined>(undefined)
   const repeated = useRef(false)
-  const stop = () => window.clearInterval(timer.current)
+  const stop = () => {
+    window.clearTimeout(delayRef.current)
+    window.clearInterval(repeatRef.current)
+  }
   useEffect(() => stop, [])
   const press = (by: number) => {
     stop()
+    setTyped(null)
     repeated.current = false
-    timer.current = window.setTimeout(() => {
+    delayRef.current = window.setTimeout(() => {
       repeated.current = true
-      timer.current = window.setInterval(() => onChange((n) => n + by), 110)
+      repeatRef.current = window.setInterval(() => onChange((n) => n + by), 110)
     }, 420)
   }
   const button = (by: number, name: string) => (
     <button type="button" aria-label={`${name} ${label.toLowerCase()} by ${step}`}
       onPointerDown={() => press(by)} onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop} onContextMenu={(e) => e.preventDefault()}
-      onClick={() => { if (!repeated.current) onChange((n) => n + by); repeated.current = false }}>
+      onClick={() => { setTyped(null); if (!repeated.current) onChange((n) => n + by); repeated.current = false }}>
       {by < 0 ? <Minus /> : <Plus />}
     </button>
   )

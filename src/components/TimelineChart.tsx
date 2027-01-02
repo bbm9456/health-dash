@@ -1,9 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { fmtDate, fmtNum, today } from '../lib/app'
+import { LANES, t as ms, useChartWidth } from '../lib/charts'
 import { changeSummary, doseText, groupPeriods, isMed, isOngoing, type Schedule } from '../lib/interventions'
 import { fmtLb } from '../lib/gym'
 import { countText, type WorkoutWeek } from '../lib/workouts'
-import { EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention } from '../lib/types'
+import { EVENT_LABELS, KIND_LABELS, type HealthEvent, type Intervention } from '../lib/types'
 
 export interface WearableLaneData {
   label: string
@@ -15,21 +16,7 @@ export interface WearableLaneData {
   formatValue?: (v: number) => string
 }
 
-export const LANES: { key: string; label: string; color: string; types: EventType[] }[] = [
-  { key: 'visit', label: 'Visits', color: 'var(--s1)', types: ['visit'] },
-  { key: 'lab', label: 'Labs', color: 'var(--s2)', types: ['lab_draw'] },
-  { key: 'imaging', label: 'Imaging', color: 'var(--s3)', types: ['imaging'] },
-  { key: 'dexa', label: 'DEXA', color: 'var(--s4)', types: ['dexa'] },
-  { key: 'dx', label: 'Diagnoses & procedures', color: 'var(--s5)', types: ['procedure', 'diagnosis', 'vaccination', 'hospitalization', 'genetic_test', 'other'] },
-]
-export const laneFor = (t: EventType) => LANES.find((l) => l.types.includes(t)) ?? LANES[4]
-
 const UNKNOWN_W = 18
-
-const ms = (iso: string) => {
-  const [y, m, d] = iso.slice(0, 10).split('-').map(Number)
-  return Date.UTC(y, m - 1, d)
-}
 
 export function TimelineChart({ events, interventions, schedules, selected, onSelect, from, to, onEvent, onIntervention, workoutWeeks, wearable, needsInput }: {
   events: HealthEvent[]; interventions: Intervention[]; from: string; to: string
@@ -39,18 +26,11 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
   wearable?: WearableLaneData | null
   needsInput?: Set<string>   // records with an open question, marked with a small amber dot
 }) {
-  const wrap = useRef<HTMLDivElement>(null)
-  const [w, setW] = useState(900)
+  const [wrap, w] = useChartWidth(900, 360)
   const [open, setOpen] = useState<string[]>([])
   const toggle = (key: string) => setOpen((o) => o.includes(key) ? o.filter((k) => k !== key) : [...o, key])
   const [tip, setTip] = useState<{ x: number; y: number; title: string; sub: string } | null>(null)
   const [hoverKey, setHoverKey] = useState<string | null>(null)
-  useLayoutEffect(() => {
-    if (!wrap.current) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(360, e.contentRect.width)))
-    ro.observe(wrap.current)
-    return () => ro.disconnect()
-  }, [])
 
   const L = Math.min(176, Math.max(122, Math.round(w * 0.3)))
   const R = 16, laneH = 36, barH = 24, workH = 40
@@ -79,23 +59,51 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
   }, [interventions, schedules, x0, x1, open, wearable])
 
   const ticks = useMemo(() => {
+    const xAt = (v: number) => L + ((Math.min(x1, Math.max(x0, v)) - x0) / (x1 - x0 || 1)) * (w - L - R)
     const out: { x: number; label: string }[] = []
     const years = (x1 - x0) / (365.25 * 86400000)
     const d0 = new Date(x0)
     if (years > 2.2) {
       const step = Math.ceil(years / 10)
-      for (let y = d0.getUTCFullYear() + 1; Date.UTC(y, 0, 1) <= x1; y += step) out.push({ x: X(Date.UTC(y, 0, 1)), label: String(y) })
+      for (let y = d0.getUTCFullYear() + 1; Date.UTC(y, 0, 1) <= x1; y += step) out.push({ x: xAt(Date.UTC(y, 0, 1)), label: String(y) })
     } else {
       const step = years > 1 ? 3 : 1
       for (let y = d0.getUTCFullYear(), mo = Math.ceil((d0.getUTCMonth() + 1) / step) * step; Date.UTC(y, mo, 1) <= x1; mo += step) {
         const d = new Date(Date.UTC(y, mo, 1))
-        out.push({ x: X(+d), label: d.toLocaleDateString(undefined, { month: 'short', year: '2-digit', timeZone: 'UTC' }) })
+        out.push({ x: xAt(+d), label: d.toLocaleDateString(undefined, { month: 'short', year: '2-digit', timeZone: 'UTC' }) })
       }
     }
     return out
-  }, [x0, x1, w]) // eslint-disable-line
+  }, [L, x0, x1, w])
 
-  const visible = events.filter((e) => ms(e.occurred_on) >= x0 && ms(e.occurred_on) <= x1)
+  const wearableGeo = useMemo(() => {
+    if (!wearable || layout.wearY == null) return null
+    const top = layout.wearY
+    const h = layout.wearH
+    const xAt = (v: number) => L + ((Math.min(x1, Math.max(x0, v)) - x0) / (x1 - x0 || 1)) * (w - L - R)
+    const visPts = wearable.points.filter((p) => ms(p.day) >= x0 && ms(p.day) <= x1)
+    const vals = visPts.flatMap((p) => (p.avg7 != null ? [p.value, p.avg7] : [p.value]))
+    const mn = vals.length ? Math.min(...vals) : 0
+    const mx = vals.length ? Math.max(...vals) : 1
+    const pad = (mx - mn || Math.abs(mx) || 1) * 0.12
+    const yMin = mn - pad
+    const yMax = mx + pad
+    const WY = (v: number) => top + 8 + (1 - (v - yMin) / (yMax - yMin || 1)) * (h - 16)
+    const segs: string[] = []
+    let cur = ''
+    for (let i = 0; i < visPts.length; i++) {
+      const v = visPts[i].avg7 ?? visPts[i].value
+      const gap = i > 0 && ms(visPts[i].day) - ms(visPts[i - 1].day) > 7 * 86400000
+      if (gap && cur) { segs.push(cur); cur = '' }
+      cur += `${!cur || gap ? 'M' : 'L'}${xAt(ms(visPts[i].day)).toFixed(1)},${WY(v).toFixed(1)}`
+    }
+    if (cur) segs.push(cur)
+    const visRest = wearable.restPeriods.filter((r) => ms(r.end) >= x0 && ms(r.start) <= x1)
+    const visTags = wearable.tags.filter((tg) => ms(tg.day) >= x0 && ms(tg.day) <= x1)
+    return { top, h, visPts, mn, mx, WY, segs, visRest, visTags }
+  }, [wearable, layout.wearY, layout.wearH, L, x0, x1, w])
+
+  const visible = useMemo(() => events.filter((e) => ms(e.occurred_on) >= x0 && ms(e.occurred_on) <= x1), [events, x0, x1])
   const show = (ev: React.MouseEvent, title: string, sub: string) => {
     const r = wrap.current!.getBoundingClientRect()
     setTip({ x: Math.max(8, Math.min(ev.clientX - r.left + 12, w - 246)), y: ev.clientY - r.top + 14, title, sub })
@@ -269,32 +277,9 @@ export function TimelineChart({ events, interventions, schedules, selected, onSe
         <text x={22} y={layout.workY + 32} fontSize="10.5" fill="var(--ink-3)">lb per week</text>
         {workoutBars()}
 
-        {wearable && layout.wearY != null && (() => {
-          const top = layout.wearY
-          const h = layout.wearH
-          const visPts = wearable.points.filter((p) => ms(p.day) >= x0 && ms(p.day) <= x1)
-          const vals = visPts.flatMap((p) => (p.avg7 != null ? [p.value, p.avg7] : [p.value]))
-          const mn = vals.length ? Math.min(...vals) : 0
-          const mx = vals.length ? Math.max(...vals) : 1
-          const pad = (mx - mn || Math.abs(mx) || 1) * 0.12
-          const yMin = mn - pad
-          const yMax = mx + pad
-          const WY = (v: number) => top + 8 + (1 - (v - yMin) / (yMax - yMin || 1)) * (h - 16)
+        {wearable && wearableGeo && (() => {
+          const { top, h, visPts, mn, mx, WY, segs, visRest, visTags } = wearableGeo
           const fmt = wearable.formatValue ?? ((v: number) => `${fmtNum(v)} ${wearable.unit}`.trim())
-
-          // Build 7-day average path segments (breaking on >7 day gaps)
-          const segs: string[] = []
-          let cur = ''
-          for (let i = 0; i < visPts.length; i++) {
-            const v = visPts[i].avg7 ?? visPts[i].value
-            const gap = i > 0 && ms(visPts[i].day) - ms(visPts[i - 1].day) > 7 * 86400000
-            if (gap && cur) { segs.push(cur); cur = '' }
-            cur += `${!cur || gap ? 'M' : 'L'}${X(ms(visPts[i].day)).toFixed(1)},${WY(v).toFixed(1)}`
-          }
-          if (cur) segs.push(cur)
-
-          const visRest = wearable.restPeriods.filter((r) => ms(r.end) >= x0 && ms(r.start) <= x1)
-          const visTags = wearable.tags.filter((tg) => ms(tg.day) >= x0 && ms(tg.day) <= x1)
 
           return (
             <g>

@@ -1,7 +1,10 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { fmtDate, fmtNum } from '../lib/app'
-import { niceTicks, t, type ChartMarker, type TargetStep } from './SeriesChart'
+import { niceTicks, t, useChartWidth } from '../lib/charts'
+import type { ChartMarker, TargetStep } from './SeriesChart'
 import type { DailyPoint } from '../lib/wearables'
+
+const M = { l: 54, r: 18, t: 22, b: 28 }
 
 export function DailyTrendChart({
   points,
@@ -25,21 +28,13 @@ export function DailyTrendChart({
   formatAxis?: (v: number) => string
 }) {
   const gradId = useId()
-  const wrap = useRef<HTMLDivElement>(null)
-  const [w, setW] = useState(720)
+  const [wrap, w] = useChartWidth(720, 300)
   const [hover, setHover] = useState<number | null>(null)
   const [hoverMarker, setHoverMarker] = useState<ChartMarker | null>(null)
 
-  useLayoutEffect(() => {
-    if (!wrap.current) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(300, e.contentRect.width)))
-    ro.observe(wrap.current)
-    return () => ro.disconnect()
-  }, [])
-
   const fmtV = formatVal ?? ((v: number) => (unit ? `${fmtNum(v)} ${unit}` : fmtNum(v)))
   const fmtA = formatAxis ?? fmtNum
-  const m = { l: 54, r: 18, t: 22, b: 28 }
+  const m = M
 
   const g = useMemo(() => {
     const pts = [...points].sort((a, b) => a.day.localeCompare(b.day))
@@ -72,8 +67,8 @@ export function DailyTrendChart({
     const y0 = ticks[0]
     const y1 = ticks[ticks.length - 1]
 
-    const X = (ms: number) => m.l + ((ms - x0) / (x1 - x0 || 1)) * (w - m.l - m.r)
-    const Y = (v: number) => m.t + (1 - (v - y0) / (y1 - y0 || 1)) * (height - m.t - m.b)
+    const X = (ms: number) => M.l + ((ms - x0) / (x1 - x0 || 1)) * (w - M.l - M.r)
+    const Y = (v: number) => M.t + (1 - (v - y0) / (y1 - y0 || 1)) * (height - M.t - M.b)
     const clampY = (v: number | null, fb: number) => Y(Math.min(y1, Math.max(y0, v ?? fb)))
 
     const xt: { x: number; label: string }[] = []
@@ -113,7 +108,7 @@ export function DailyTrendChart({
       })
 
     return { pts, xs, X, Y, ticks, xt, tsteps, x0, x1, y0, y1 }
-  }, [points, targets, zeroLine, w, height]) // eslint-disable-line
+  }, [points, targets, zeroLine, w, height])
 
   if (!g) return <div ref={wrap} className="muted small" style={{ padding: '18px 0' }}>No data in this range.</div>
 

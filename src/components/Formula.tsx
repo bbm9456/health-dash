@@ -20,7 +20,7 @@ async function savedCorrection(labelId: string): Promise<Formula | null> {
 }
 
 /** Takes or picks photos of the Supplement Facts panel and hands over what they say. */
-export function PhotoButton({ label, onRead }: { label: string; onRead: OnPick }) {
+function PhotoButton({ label, onRead }: { label: string; onRead: OnPick }) {
   const input = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -41,7 +41,7 @@ export function PhotoButton({ label, onRead }: { label: string; onRead: OnPick }
 }
 
 /** Has the maker's own product page found and read, for products or formulas the label database doesn't have. */
-export function MakerButton({ label, product, known, onRead }: { label: string; product: string; known?: Formula; onRead: OnPick }) {
+function MakerButton({ label, product, known, onRead }: { label: string; product: string; known?: Formula; onRead: OnPick }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const open = useRef(true) // so an answer that arrives after the product was changed isn't used

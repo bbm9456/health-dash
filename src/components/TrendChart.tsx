@@ -1,6 +1,6 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId } from 'react'
 import { fmtDate } from '../lib/app'
-import { niceTicks, t } from './SeriesChart'
+import { niceTicks, t, useChartWidth } from '../lib/charts'
 
 export interface TrendPoint { id: string; date: string; value: number }
 
@@ -10,14 +10,7 @@ export function TrendChart({ points, color, fmt, unit, label, fromId, toId, hove
   fromId: string; toId: string; hoverId: string | null; onHover: (id: string | null) => void; height?: number
 }) {
   const gradId = useId()
-  const wrap = useRef<HTMLDivElement>(null)
-  const [w, setW] = useState(260)
-  useLayoutEffect(() => {
-    if (!wrap.current) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(140, e.contentRect.width)))
-    ro.observe(wrap.current)
-    return () => ro.disconnect()
-  }, [])
+  const [wrap, w] = useChartWidth(260, 140)
   const pts = [...points].sort((a, b) => a.date.localeCompare(b.date))
   if (!pts.length) return <div ref={wrap} className="muted small" style={{ padding: '16px 0' }}>Not measured.</div>
 

@@ -28,18 +28,27 @@ export function OuraCallbackPage() {
   useEffect(() => {
     if (ran.current || initialError || !code || !state) return
     ran.current = true
+    let timer: number | undefined
+    let mounted = true
 
     void completeOuraCallback(code, state)
       .then((res) => {
+        if (!mounted) return
         if (res.person_id) setPersonId(res.person_id)
         setStatus('done')
         setMsg(`Connected Oura Ring and synced ${res.sync.recordsStored} records from the last 90 days.`)
-        setTimeout(() => navigate('/sleep', { replace: true }), 1400)
+        timer = window.setTimeout(() => { if (mounted) navigate('/sleep', { replace: true }) }, 1400)
       })
       .catch((e) => {
+        if (!mounted) return
         setStatus('error')
         setMsg(e instanceof Error ? e.message : 'Could not complete Oura connection.')
       })
+
+    return () => {
+      mounted = false
+      window.clearTimeout(timer)
+    }
   }, [code, state, initialError, navigate, setPersonId])
 
   return (

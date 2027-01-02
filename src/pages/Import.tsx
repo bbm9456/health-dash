@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertCircle, Plus, UploadCloud } from 'lucide-react'
-import * as XLSX from 'xlsx'
-import { fetchMeasurements, supabase } from '../lib/supabase'
+import { fetchAllRows, supabase } from '../lib/supabase'
+import { invalidatePerson } from '../lib/cache'
+import { useReview } from '../lib/reviewContext'
 import { fmtDate, today, useApp } from '../lib/app'
 import { normName, parseNumber, parseRange, toCanonical, toISODate } from '../lib/match'
 import { familyOf } from '../lib/series'
 import { partsMismatch, REGION_LABELS, toRegions, type RegionValues } from '../lib/dexaImport'
-import { CATEGORY_LABELS, EVENT_LABELS, type EventType, type Measurement } from '../lib/types'
+import { CATEGORY_LABELS, EVENT_LABELS, type EventType } from '../lib/types'
+
+const EMPTY_GRID: Grid = []
+type DupeRow = { measured_on: string; raw_name: string; value: number | null }
 
 interface Row {
   include: boolean; date: string; name: string; value: number | null; valueText: string | null; unit: string
@@ -34,12 +38,13 @@ const guess = (headers: string[], re: RegExp) => headers.findIndex((h) => re.tes
 
 export function ImportPage() {
   const { person, household, matcher, biomarkers, conversions, practitioners, facilities, reload } = useApp()
+  const { refresh: refreshReview } = useReview()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [busy, setBusy] = useState('')
   const [dragging, setDragging] = useState(false)
   const [err, setErr] = useState('')
   const [done, setDone] = useState('')
-  const [existing, setExisting] = useState<Measurement[]>([])
+  const [existing, setExisting] = useState<DupeRow[]>([])
   const [scanDates, setScanDates] = useState<string[]>([])
   const [book, setBook] = useState<{ name: string; sheets: Record<string, Grid> } | null>(null)
   const [sheet, setSheet] = useState('')
@@ -49,9 +54,16 @@ export function ImportPage() {
 
   useEffect(() => {
     if (!person) return
-    void fetchMeasurements(person.id).then(setExisting)
-    void supabase.from('events').select('occurred_on').eq('person_id', person.id).eq('event_type', 'dexa')
-      .then(({ data }) => setScanDates((data ?? []).map((e) => e.occurred_on as string)))
+    let active = true
+    void Promise.all([
+      fetchAllRows<DupeRow>(() => supabase.from('measurements').select('measured_on, raw_name, value').eq('person_id', person.id).order('id')),
+      supabase.from('events').select('occurred_on').eq('person_id', person.id).eq('event_type', 'dexa'),
+    ]).then(([ex, ev]) => {
+      if (!active) return
+      setExisting(ex)
+      if (!ev.error) setScanDates((ev.data ?? []).map((e) => e.occurred_on as string))
+    }).catch(() => {})
+    return () => { active = false }
   }, [person, done])
 
   const dupeKey = (date: string, name: string, value: number | null) => `${date}|${normName(name)}|${value}`
@@ -71,11 +83,15 @@ export function ImportPage() {
     if (!person) return
     const isSheet = /\.(xlsx|xls|csv|tsv)$/i.test(file.name)
     if (isSheet) {
-      const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true })
-      const sheets: Record<string, Grid> = {}
-      for (const n of wb.SheetNames) sheets[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }) as Grid
-      const first = wb.SheetNames.find((n) => sheets[n].length > 1) ?? wb.SheetNames[0]
-      setBook({ name: file.name, sheets }); pickSheet(first, sheets[first])
+      setBusy('Reading spreadsheet…')
+      try {
+        const XLSX = await import('xlsx')
+        const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true })
+        const sheets: Record<string, Grid> = {}
+        for (const n of wb.SheetNames) sheets[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }) as Grid
+        const first = wb.SheetNames.find((n) => sheets[n].length > 1) ?? wb.SheetNames[0]
+        setBook({ name: file.name, sheets }); pickSheet(first, sheets[first])
+      } catch (e) { setErr((e as Error).message) } finally { setBusy('') }
       return
     }
     if (!/\.(pdf|png|jpe?g|webp)$/i.test(file.name)) return setErr('Use a PDF, an image, or a spreadsheet (xlsx, xls, csv).')
@@ -116,7 +132,7 @@ export function ImportPage() {
     summary: '', findings: '', impression: '', modality: '', bodyPart: '', rows: [], variants: [], regions: [],
   })
 
-  const grid = book ? book.sheets[sheet] ?? [] : []
+  const grid = book ? book.sheets[sheet] ?? EMPTY_GRID : EMPTY_GRID
   const headerIdx = useMemo(() => grid.findIndex((r) => r.filter((c) => c != null && c !== '').length >= 2), [grid])
   const headers = useMemo(() => (grid[headerIdx] ?? []).map((h) => (h instanceof Date ? toISODate(h)! : String(h ?? ''))), [grid, headerIdx])
   const dateCols = useMemo(() => (grid[headerIdx] ?? []).map((h, i) => (toISODate(h) ? i : -1)).filter((i) => i >= 0), [grid, headerIdx])
@@ -195,38 +211,47 @@ export function ImportPage() {
         if (error) throw error
         return data.id as string
       }
-      const practitioner_id = await findOrCreate('practitioners', practitioners, draft.practitioner)
-      const facility_id = await findOrCreate('facilities', facilities, draft.facility)
+      const [practitioner_id, facility_id] = await Promise.all([
+        findOrCreate('practitioners', practitioners, draft.practitioner),
+        findOrCreate('facilities', facilities, draft.facility),
+      ])
 
       const created = new Map<string, string>()
+      const newBiomarkerRows: { slug: string; name: string; category: string; canonical_unit: string | null; household_id: string; sort_order: number }[] = []
+      const newBiomarkerKeys: string[] = []
       for (const r of included.filter((x) => x.biomarkerId === '__new')) {
         const key = normName(r.name)
-        if (created.has(key)) continue
-        const { data, error } = await supabase.from('biomarkers').insert({
-          slug: `custom_${household.id.slice(0, 8)}_${key}`.slice(0, 80), name: r.name, category: 'custom',
+        if (newBiomarkerKeys.includes(key)) continue
+        newBiomarkerKeys.push(key)
+        const suffix = crypto.randomUUID().slice(0, 6)
+        newBiomarkerRows.push({
+          slug: `custom_${household.id.slice(0, 8)}_${key.slice(0, 52)}_${suffix}`, name: r.name, category: 'custom',
           canonical_unit: r.unit || null, household_id: household.id, sort_order: 1000,
-        }).select('id').single()
+        })
+      }
+      if (newBiomarkerRows.length) {
+        const { data, error } = await supabase.from('biomarkers').insert(newBiomarkerRows).select('id')
         if (error) throw error
-        created.set(key, data.id as string)
+        data.forEach((row, idx) => created.set(newBiomarkerKeys[idx], row.id as string))
       }
       const bmById = new Map(biomarkers.map((b) => [b.id, b]))
 
       const dates = [...new Set(included.map((r) => r.date))]
       if (!dates.length || (regions.length && !dates.includes(draft.date))) dates.push(draft.date)
-      const eventIds = new Map<string, string>()
-      for (const d of dates) {
+      const eventRows = dates.map((d) => {
         const main = d === draft.date || dates.length === 1
-        const { data, error } = await supabase.from('events').insert({
+        return {
           person_id: person.id, event_type: draft.eventType, occurred_on: d,
           title: draft.title.trim() || [draft.modality, draft.bodyPart].filter(Boolean).join(' ') || EVENT_LABELS[draft.eventType],
           practitioner_id, facility_id,
           summary: main ? draft.summary || null : null, findings: main ? draft.findings || null : null, impression: main ? draft.impression || null : null,
           details: { ...(draft.lab ? { lab_provider: draft.lab } : {}), ...(draft.eventType === 'imaging' ? { modality: draft.modality, body_part: draft.bodyPart } : {}), source: draft.source },
           document_id: draft.documentId,
-        }).select('id').single()
-        if (error) throw error
-        eventIds.set(d, data.id as string)
-      }
+        }
+      })
+      const { data: insertedEvents, error: evErr } = await supabase.from('events').insert(eventRows).select('id')
+      if (evErr) throw evErr
+      const eventIds = new Map<string, string>(dates.map((d, idx) => [d, insertedEvents[idx].id as string]))
 
       const meas = included.map((r) => {
         const lab = (r as Row & { rowLab?: string }).rowLab ?? draft.lab
@@ -239,14 +264,10 @@ export function ImportPage() {
           ref_low: r.refLow, ref_high: r.refHigh, ref_text: r.refText, flag: r.flag, document_id: draft.documentId,
         }
       })
-      if (meas.length) { const { error } = await supabase.from('measurements').insert(meas); if (error) throw error }
 
-      if (regions.length) {
-        const { error } = await supabase.from('dexa_regions').insert(regions.map((r) => ({ ...r, person_id: person.id, event_id: eventIds.get(draft.date) })))
-        if (error) throw error
-      }
-
-      const isSplit = (id: string) => { const f = biomarkers.find((b) => b.id === id); return !!f && biomarkers.some((b) => b.id !== id && familyOf(b) === familyOf(f)) }
+      const familyCounts = new Map<string, number>()
+      for (const b of biomarkers) { const f = familyOf(b); familyCounts.set(f, (familyCounts.get(f) ?? 0) + 1) }
+      const isSplit = (id: string) => { const f = bmById.get(id); return !!f && (familyCounts.get(familyOf(f)) ?? 0) > 1 }
       const learned = new Map<string, { biomarker_id: string; alias: string; lab_provider: string | null; household_id: string }>()
       for (const r of included) {
         if (r.auto || !r.biomarkerId || r.biomarkerId === '__new') continue
@@ -254,21 +275,39 @@ export function ImportPage() {
         const lab = isSplit(r.biomarkerId) ? (r as Row & { rowLab?: string }).rowLab || draft.lab || null : null
         learned.set(`${lab ?? ''}|${normName(r.name)}`, { biomarker_id: r.biomarkerId, alias: r.name, lab_provider: lab, household_id: household.id })
       }
-      for (const a of learned.values()) await supabase.from('biomarker_aliases').insert(a)
+      const learnedRows = [...learned.values()]
 
-      if (draft.variants.length) {
-        const { error } = await supabase.from('genetic_variants').insert(draft.variants.map((v) => ({ ...v, person_id: person.id, source: draft.lab || draft.source, document_id: draft.documentId })))
-        if (error) throw error
-      }
-      if (draft.documentId) await supabase.from('documents').update({ status: 'imported' }).eq('id', draft.documentId)
-      await reload()
+      const ops: Promise<void>[] = []
+      if (meas.length) ops.push(Promise.resolve(supabase.from('measurements').insert(meas)).then(({ error }) => { if (error) throw error }))
+      if (regions.length) ops.push(Promise.resolve(supabase.from('dexa_regions').insert(regions.map((r) => ({ ...r, person_id: person.id, event_id: eventIds.get(draft.date) })))).then(({ error }) => { if (error) throw error }))
+      if (learnedRows.length) ops.push(Promise.resolve(supabase.from('biomarker_aliases').insert(learnedRows)).then(() => {}))
+      if (draft.variants.length) ops.push(Promise.resolve(supabase.from('genetic_variants').insert(draft.variants.map((v) => ({ ...v, person_id: person.id, source: draft.lab || draft.source, document_id: draft.documentId })))).then(({ error }) => { if (error) throw error }))
+      if (draft.documentId) ops.push(Promise.resolve(supabase.from('documents').update({ status: 'imported' }).eq('id', draft.documentId)).then(({ error }) => { if (error) throw error }))
+      await Promise.all(ops)
+
+      invalidatePerson(person.id, 'events', 'measurements', 'variants')
+      await Promise.all([reload(), refreshReview()])
       setDone(`Saved ${meas.length} result${meas.length === 1 ? '' : 's'}${regions.length ? `, ${regions.length} body regions` : ''}${draft.variants.length ? `, ${draft.variants.length} genetic findings` : ''} and ${dates.length} timeline event${dates.length === 1 ? '' : 's'} for ${person.display_name}.`)
       setDraft(null)
     } catch (e) { setErr((e as Error).message) } finally { setBusy('') }
   }
 
+  const markerOptions = useMemo(() => {
+    const byCat = new Map<string, typeof biomarkers>()
+    for (const b of biomarkers) {
+      const c = b.household_id ? 'custom' : b.category
+      const arr = byCat.get(c)
+      if (arr) arr.push(b)
+      else byCat.set(c, [b])
+    }
+    return [...byCat.entries()].map(([c, list]) => (
+      <optgroup key={c} label={CATEGORY_LABELS[c] ?? c}>
+        {list.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+      </optgroup>
+    ))
+  }, [biomarkers])
+
   if (!person) return null
-  const cats = [...new Set(biomarkers.map((b) => (b.household_id ? 'custom' : b.category)))]
   const colSelect = (key: string, label: string, optional = true) => (
     <div className="field"><label>{label}</label>
       <select value={map[key] ?? -1} onChange={(e) => setMap({ ...map, [key]: Number(e.target.value) })}>
@@ -401,8 +440,7 @@ export function ImportPage() {
                           <select value={r.biomarkerId} onChange={(e) => setRow(i, { biomarkerId: e.target.value, auto: false })} style={r.include && !r.biomarkerId ? { borderColor: 'var(--warning)' } : undefined}>
                             <option value="">Not matched (keep lab's name)</option>
                             <option value="__new">Create a new marker for this</option>
-                            {cats.map((c) => <optgroup key={c} label={CATEGORY_LABELS[c] ?? c}>
-                              {biomarkers.filter((b) => (b.household_id ? 'custom' : b.category) === c).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</optgroup>)}
+                            {markerOptions}
                           </select></td>
                         <td style={{ width: 88 }}><input className="num" value={r.valueText ?? (r.value ?? '')} onChange={(e) => { const n = parseNumber(e.target.value); setRow(i, { value: n, valueText: String(n) === e.target.value.trim() ? null : e.target.value }) }} /></td>
                         <td style={{ width: 88 }}><input value={r.unit} onChange={(e) => setRow(i, { unit: e.target.value })} /></td>

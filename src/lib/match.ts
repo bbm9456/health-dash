@@ -32,7 +32,7 @@ export function buildMatcher(biomarkers: Biomarker[], aliases: Alias[]): Matcher
     const key = normName(a.alias)
     if (a.lab_provider) specific.set(`${labKey(a.lab_provider)}|${key}`, b)
     else if (a.household_id) specific.set(`|${key}`, b)
-    else if (!a.lab_provider) generic.set(key, b)
+    else generic.set(key, b)
   }
   return {
     match(rawName, lab, loinc) {
@@ -83,7 +83,10 @@ export function parseRange(s: unknown): { low: number | null; high: number | nul
 
 export function toISODate(v: unknown): string | null {
   if (v == null || v === '') return null
-  if (v instanceof Date && !isNaN(+v)) return v.toISOString().slice(0, 10)
+  if (v instanceof Date && !isNaN(+v)) {
+    // SheetJS constructs local-time Date instances; reading local parts prevents UTC+ off-by-1-day shifts.
+    return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`
+  }
   if (typeof v === 'number' && v > 20000 && v < 80000) {
     // Excel serial date
     return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10)
@@ -93,7 +96,7 @@ export function toISODate(v: unknown): string | null {
   if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`
   m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/)
   if (m) {
-    const y = m[3].length === 2 ? `20${m[3]}` : m[3]
+    const y = m[3].length === 2 ? (Number(m[3]) >= 70 ? `19${m[3]}` : `20${m[3]}`) : m[3]
     return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`
   }
   if (/[a-z]{3}/i.test(s) && /\d{4}/.test(s)) {

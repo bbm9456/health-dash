@@ -4,6 +4,7 @@
 import { allowed, answer, ask, fail, guarded, SCHEMA } from './_reader.js'
 
 const MAX_PHOTOS = 3
+const MAX_PHOTO_CHARS = 3_000_000 // ~2.25 MB per base64-encoded JPEG
 export const config = { maxDuration: 120 }
 
 const PROMPT = `Copy the Supplement Facts panel in these photos. They show one product, possibly from several angles, so list each row once.
@@ -17,12 +18,15 @@ export function POST(req: Request): Promise<Response> {
 
 async function read(req: Request): Promise<Response> {
   const auth = req.headers.get('Authorization')
-  if (!auth || !await allowed(auth)) return fail('Sign in to read a label.', 401)
+  const gate = auth ? await allowed(auth) : 'unauthorized'
+  if (gate === 'unauthorized') return fail('Sign in to read a label.', 401)
+  if (gate === 'forbidden') return fail('You need edit access to read a label.', 403)
+  if (gate === 'rate_limited') return fail('Too many label reads. Try again in a few minutes.', 429)
   if (!process.env.OPENROUTER_API_KEY) return fail('Photo reading is not set up yet: OPENROUTER_API_KEY is missing in Vercel.', 503)
 
   const { photos } = await req.json().catch(() => ({})) as { photos?: unknown }
-  if (!Array.isArray(photos) || !photos.length || photos.length > MAX_PHOTOS || !photos.every((p) => typeof p === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p))) {
-    return fail(`Send one to ${MAX_PHOTOS} photos.`, 400)
+  if (!Array.isArray(photos) || !photos.length || photos.length > MAX_PHOTOS || !photos.every((p) => typeof p === 'string' && p.length <= MAX_PHOTO_CHARS && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p))) {
+    return fail(`Send one to ${MAX_PHOTOS} JPEG photos.`, 400)
   }
 
   const asked = await ask({

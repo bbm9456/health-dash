@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import type { Session } from '@supabase/supabase-js'
 import {
@@ -27,51 +27,60 @@ import {
 import { BrandMark } from './components/BrandMark'
 import { MarkerSearch, SearchButton } from './components/MarkerSearch'
 import { signOut, supabase } from './lib/supabase'
+import { clearCache } from './lib/cache'
 import { AppProvider, useApp } from './lib/app'
 import { ReviewProvider, useReview } from './lib/reviewContext'
 import { useTheme, type ThemeMode } from './lib/theme'
 import { AuthPage, MfaChallenge } from './pages/Auth'
 import { Onboarding } from './pages/Onboarding'
 import { OverviewPage } from './pages/Overview'
-import { TimelinePage } from './pages/Timeline'
-import { BiomarkersPage } from './pages/Biomarkers'
-import { BiomarkerDetailPage } from './pages/BiomarkerDetail'
-import { MarkerGroupPage } from './pages/MarkerGroup'
-import { BodyScansPage } from './pages/BodyScans'
-import { SupplementsPage } from './pages/Supplements'
-import { ImportPage } from './pages/Import'
-import { NeedsInputPage } from './pages/NeedsInput'
-import { FamilyPage } from './pages/Family'
-import { ProvidersPage } from './pages/Providers'
-import { GeneticsPage } from './pages/Genetics'
-import { SettingsPage } from './pages/Settings'
-import { AiAccessPage } from './pages/AiAccess'
-import { SleepPage } from './pages/Sleep'
-import { OuraCallbackPage } from './pages/OuraCallback'
-import { PrivacyPage } from './pages/Privacy'
-import { GymPage } from './pages/Gym'
-import { forgetGymUser, gymUser } from './lib/gymUser'
+import { forgetGymUser } from './lib/gymUser'
+
+const TimelinePage = lazy(() => import('./pages/Timeline').then((m) => ({ default: m.TimelinePage })))
+const BiomarkersPage = lazy(() => import('./pages/Biomarkers').then((m) => ({ default: m.BiomarkersPage })))
+const BiomarkerDetailPage = lazy(() => import('./pages/BiomarkerDetail').then((m) => ({ default: m.BiomarkerDetailPage })))
+const MarkerGroupPage = lazy(() => import('./pages/MarkerGroup').then((m) => ({ default: m.MarkerGroupPage })))
+const BodyScansPage = lazy(() => import('./pages/BodyScans').then((m) => ({ default: m.BodyScansPage })))
+const SupplementsPage = lazy(() => import('./pages/Supplements').then((m) => ({ default: m.SupplementsPage })))
+const ImportPage = lazy(() => import('./pages/Import').then((m) => ({ default: m.ImportPage })))
+const NeedsInputPage = lazy(() => import('./pages/NeedsInput').then((m) => ({ default: m.NeedsInputPage })))
+const FamilyPage = lazy(() => import('./pages/Family').then((m) => ({ default: m.FamilyPage })))
+const ProvidersPage = lazy(() => import('./pages/Providers').then((m) => ({ default: m.ProvidersPage })))
+const GeneticsPage = lazy(() => import('./pages/Genetics').then((m) => ({ default: m.GeneticsPage })))
+const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })))
+const AiAccessPage = lazy(() => import('./pages/AiAccess').then((m) => ({ default: m.AiAccessPage })))
+const SleepPage = lazy(() => import('./pages/Sleep').then((m) => ({ default: m.SleepPage })))
+const OuraCallbackPage = lazy(() => import('./pages/OuraCallback').then((m) => ({ default: m.OuraCallbackPage })))
+const PrivacyPage = lazy(() => import('./pages/Privacy').then((m) => ({ default: m.PrivacyPage })))
+
+const PageFallback = (
+  <div className="auth-wrap" style={{ minHeight: '40vh' }}>
+    <div className="spinner" aria-label="Loading page" />
+  </div>
+)
 
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined)
   const [needMfa, setNeedMfa] = useState(false)
-  const [offline, setOffline] = useState(false) // signed in before, but the login could not be renewed for lack of signal
   const checkMfa = async () => {
     const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
     setNeedMfa(!!data && data.nextLevel === 'aal2' && data.currentLevel !== 'aal2')
   }
   useEffect(() => {
-    void supabase.auth.getSession().then(({ data, error }) => { setOffline(error?.name === 'AuthRetryableFetchError'); setSession(data.session); if (data.session) void checkMfa() })
-    const { data: sub } = supabase.auth.onAuthStateChange((e, s) => { if (e === 'SIGNED_OUT') forgetGymUser(); setSession(s); if (s) setTimeout(() => void checkMfa(), 0); else setNeedMfa(false) })
+    void supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session)
+      if (data.session) void checkMfa()
+    })
+    const { data: sub } = supabase.auth.onAuthStateChange((e, s) => {
+      if (e === 'SIGNED_OUT') { forgetGymUser(); clearCache() }
+      setSession(s)
+      if (s) setTimeout(() => void checkMfa(), 0)
+      else setNeedMfa(false)
+    })
     return () => sub.subscription.unsubscribe()
   }, [])
   if (window.location.pathname === '/privacy') {
-    return <BrowserRouter><PrivacyPage /></BrowserRouter>
-  }
-  // The gym page opens from what is saved on the phone, without waiting for the login check.
-  if (/^\/gym\/?$/.test(window.location.pathname) && !needMfa) {
-    const userId = session?.user.id ?? (session === undefined || offline ? gymUser() : null)
-    if (userId) return <GymPage key={userId} userId={userId} session={session ?? null} />
+    return <Suspense fallback={PageFallback}><PrivacyPage /></Suspense>
   }
   if (session === undefined) {
     return (
@@ -92,16 +101,17 @@ function initialsOf(name: string | undefined) {
 }
 
 function Shell() {
-  const { loading, household, people, person, setPersonId } = useApp()
+  const { loading, error, reload, household, people, person, setPersonId } = useApp()
   const { open: needsInput } = useReview()
   const { mode, setMode } = useTheme()
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [searchOpen, setSearchOpen] = useState(false)
   const loc = useLocation()
+  const locKey = `${loc.pathname}${loc.search}`
+  const [menuPath, setMenuPath] = useState<string | null>(null)
+  const menuOpen = menuPath === locKey
+  const setMenuOpen = (open: boolean) => setMenuPath(open ? locKey : null)
+  const [searchOpen, setSearchOpen] = useState(false)
 
-  useEffect(() => { setMenuOpen(false) }, [loc.pathname, loc.search])
-
-  const ready = !loading && !!household && people.length > 0
+  const ready = !loading && !error && !!household && people.length > 0
   useEffect(() => {
     if (!ready) return
     const onKey = (e: KeyboardEvent) => {
@@ -118,6 +128,17 @@ function Shell() {
     return (
       <div className="auth-wrap">
         <div className="spinner" aria-label="Loading your health record" />
+      </div>
+    )
+  }
+  if (error && !household) {
+    return (
+      <div className="auth-wrap">
+        <div className="card" style={{ maxWidth: 420, padding: '24px 26px', textAlign: 'center' }}>
+          <h2 style={{ marginBottom: 8 }}>Couldn't load your health record</h2>
+          <p className="err" style={{ textAlign: 'left', marginBottom: 14 }}>{error}</p>
+          <button type="button" className="primary" onClick={() => void reload()}>Try again</button>
+        </div>
       </div>
     )
   }
@@ -219,26 +240,28 @@ function Shell() {
 
       <main className="main" key={person?.id}>
         <SearchButton onClick={() => setSearchOpen(true)} />
-        <Routes>
-          <Route path="/" element={<OverviewPage />} />
-          <Route path="/timeline" element={<TimelinePage />} />
-          <Route path="/sleep" element={<SleepPage />} />
-          <Route path="/oura/callback" element={<OuraCallbackPage />} />
-          <Route path="/privacy" element={<PrivacyPage />} />
-          <Route path="/biomarkers" element={<BiomarkersPage />} />
-          <Route path="/biomarkers/:id" element={<BiomarkerDetailPage />} />
-          <Route path="/biomarkers/groups/:key" element={<MarkerGroupPage />} />
-          <Route path="/body" element={<BodyScansPage />} />
-          <Route path="/supplements" element={<SupplementsPage />} />
-          <Route path="/genetics" element={<GeneticsPage />} />
-          <Route path="/needs-input" element={<NeedsInputPage />} />
-          <Route path="/import" element={<ImportPage />} />
-          <Route path="/providers" element={<ProvidersPage />} />
-          <Route path="/family" element={<FamilyPage />} />
-          <Route path="/ai" element={<AiAccessPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={PageFallback}>
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/timeline" element={<TimelinePage />} />
+            <Route path="/sleep" element={<SleepPage />} />
+            <Route path="/oura/callback" element={<OuraCallbackPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/biomarkers" element={<BiomarkersPage />} />
+            <Route path="/biomarkers/:id" element={<BiomarkerDetailPage />} />
+            <Route path="/biomarkers/groups/:key" element={<MarkerGroupPage />} />
+            <Route path="/body" element={<BodyScansPage />} />
+            <Route path="/supplements" element={<SupplementsPage />} />
+            <Route path="/genetics" element={<GeneticsPage />} />
+            <Route path="/needs-input" element={<NeedsInputPage />} />
+            <Route path="/import" element={<ImportPage />} />
+            <Route path="/providers" element={<ProvidersPage />} />
+            <Route path="/family" element={<FamilyPage />} />
+            <Route path="/ai" element={<AiAccessPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </main>
       {searchOpen && <MarkerSearch onClose={() => setSearchOpen(false)} />}
     </div>

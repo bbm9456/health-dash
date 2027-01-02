@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, Pencil, Plus } from 'lucide-react'
-import { fetchMeasurements, supabase } from '../lib/supabase'
+import { getInterventions, getMeasurements, getTargets } from '../lib/cache'
 import { fmtDate, fmtNum, useApp } from '../lib/app'
 import type { Intervention, Measurement, Target } from '../lib/types'
 import { changesOf, changeText } from '../lib/interventions'
 import { groupsWithResults, panelsOf, useMarkerGroups, type Panel } from '../lib/markerGroups'
 import { familyOf } from '../lib/series'
-import { outOfRange } from '../components/SeriesChart'
+import { outOfRange } from '../lib/charts'
 import { GroupChart } from '../components/GroupChart'
 import { GroupForm } from '../components/GroupForm'
 import { CardSkeleton } from '../components/Skeleton'
@@ -26,14 +26,17 @@ export function MarkerGroupPage() {
 
   useEffect(() => {
     if (!person) return
+    let active = true
     void Promise.all([
-      fetchMeasurements(person.id),
-      supabase.from('targets').select('*').eq('person_id', person.id),
-      supabase.from('interventions').select('*').eq('person_id', person.id),
+      getMeasurements(person.id),
+      getTargets(person.id),
+      getInterventions(person.id),
     ]).then(([m, tg, i]) => {
-      setMeas(m); setTargets((tg.data ?? []) as Target[]); setInts((i.data ?? []) as Intervention[])
+      if (!active) return
+      setMeas(m); setTargets(tg); setInts(i)
       setState('ready')
-    }).catch(() => setState('failed'))
+    }).catch(() => { if (active) setState('failed') })
+    return () => { active = false }
   }, [person])
 
   const has = useMemo(() => new Set(meas.flatMap((m) => m.biomarker_id ?? [])), [meas])

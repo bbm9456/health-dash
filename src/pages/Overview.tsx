@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, CalendarCheck2, CheckCircle2, Clock, Upload } from 'lucide-react'
-import { fetchMeasurements, supabase } from '../lib/supabase'
+import { getEvents, getInterventions, getMeasurements, getOuraConnection, getTargets, invalidatePerson } from '../lib/cache'
 import { fmtDate, today, useApp } from '../lib/app'
+import { yearsBefore } from '../lib/dates'
 import { AREAS, summarize } from '../lib/areas'
 import { changeSummary, changeText, schedulesOf } from '../lib/interventions'
 import { currentTarget, latestRows, needsAttention, type Row } from '../lib/series'
@@ -11,11 +12,10 @@ import { AreaTile } from '../components/AreaTile'
 import { SleepRecoveryTile } from '../components/SleepRecoveryTile'
 import { TilesSkeleton } from '../components/Skeleton'
 import { TargetForm } from '../components/TargetForm'
-import { laneFor } from '../components/TimelineChart'
+import { laneFor } from '../lib/charts'
 import { TimelineStrip } from '../components/TimelineStrip'
 import {
   compareToBaseline,
-  fetchOuraConnection,
   fetchWearableDaily,
   shiftIsoDays,
   type OuraConnection,
@@ -42,19 +42,17 @@ export function OverviewPage() {
     try {
       const sinceDay = shiftIsoDays(today(), -120)
       const [m, t, e, i, oc, wd] = await Promise.all([
-        fetchMeasurements(person.id),
-        supabase.from('targets').select('*').eq('person_id', person.id),
-        supabase.from('events').select('*').eq('person_id', person.id).order('occurred_on', { ascending: false }),
-        supabase.from('interventions').select('*').eq('person_id', person.id),
-        fetchOuraConnection(person.id).catch(() => null),
+        getMeasurements(person.id),
+        getTargets(person.id),
+        getEvents(person.id),
+        getInterventions(person.id),
+        getOuraConnection(person.id).catch(() => null),
         fetchWearableDaily(person.id, {
           slugs: ['oura_hrv', 'oura_lowest_hr', 'oura_sleep_duration', 'oura_vo2_max'],
           sinceDay,
         }).catch(() => [] as WearableDaily[]),
       ])
-      const failed = t.error ?? e.error ?? i.error
-      if (failed) throw failed
-      setMeas(m); setTargets(t.data as Target[]); setEvents(e.data as HealthEvent[]); setInterventions(i.data as Intervention[])
+      setMeas(m); setTargets(t); setEvents(e); setInterventions(i)
       setOuraConn(oc); setWearableDaily(wd)
       setErr('')
     } catch (x) {
@@ -62,10 +60,20 @@ export function OverviewPage() {
     }
     setLoaded(true)
   }, [person])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let active = true
+    const run = async () => { if (active) await load() }
+    void run()
+    return () => { active = false }
+  }, [load])
+  const reloadTargets = useCallback(async () => {
+    if (!person) return
+    invalidatePerson(person.id, 'targets')
+    try { setTargets(await getTargets(person.id)) } catch { /* handled on full load */ }
+  }, [person])
 
   const now = today()
-  const from = `${Number(now.slice(0, 4)) - STRIP_YEARS}${now.slice(4)}`
+  const from = yearsBefore(now, STRIP_YEARS)
   const rows = useMemo(() => latestRows(meas, targets, biomarkers, conversions), [meas, targets, biomarkers, conversions])
   const tiles = useMemo(() => AREAS.map((area) => ({ area, summary: summarize(area, rows, now) })), [rows, now])
   const schedules = useMemo(() => schedulesOf(interventions), [interventions])
@@ -247,7 +255,7 @@ export function OverviewPage() {
           current={currentTarget(targets, rangeFor.b.id)}
           history={targets.filter((t) => t.biomarker_id === rangeFor.b.id)}
           onClose={() => setRangeFor(null)}
-          onSaved={load}
+          onSaved={reloadTargets}
         />
       )}
     </div>

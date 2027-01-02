@@ -1,5 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { fmtDate } from '../lib/app'
+import { useChartWidth } from '../lib/charts'
 import { fmtMinutes } from '../lib/wearables'
 
 export interface SleepStageDay {
@@ -11,19 +12,12 @@ export interface SleepStageDay {
   efficiency?: number | null
 }
 
+const M = { l: 44, r: 14, t: 16, b: 28 }
+
 export function SleepStagesChart({ days, height = 220 }: { days: SleepStageDay[]; height?: number }) {
-  const wrap = useRef<HTMLDivElement>(null)
-  const [w, setW] = useState(720)
+  const [wrap, w] = useChartWidth(720, 300)
   const [hover, setHover] = useState<number | null>(null)
-
-  useLayoutEffect(() => {
-    if (!wrap.current) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(300, e.contentRect.width)))
-    ro.observe(wrap.current)
-    return () => ro.disconnect()
-  }, [])
-
-  const m = { l: 44, r: 14, t: 16, b: 28 }
+  const m = M
 
   const g = useMemo(() => {
     const sorted = [...days].sort((a, b) => a.day.localeCompare(b.day))
@@ -34,16 +28,16 @@ export function SleepStagesChart({ days, height = 220 }: { days: SleepStageDay[]
     const maxMin = Math.max(480, ...totals)
     const maxHr = Math.ceil(maxMin / 60)
     const yMax = maxHr * 60
-    const plotW = w - m.l - m.r
-    const plotH = height - m.t - m.b
+    const plotW = w - M.l - M.r
+    const plotH = height - M.t - M.b
     const step = plotW / shown.length
     const barW = Math.max(2, Math.min(18, step * 0.72))
-    const Y = (min: number) => m.t + (1 - min / yMax) * plotH
+    const Y = (min: number) => M.t + (1 - min / yMax) * plotH
     const ticks: number[] = []
     const stepHr = maxHr > 10 ? 3 : 2
     for (let h = 0; h <= maxHr; h += stepHr) ticks.push(h * 60)
-    return { shown, step, barW, Y, ticks, plotH }
-  }, [days, w, height]) // eslint-disable-line
+    return { shown, step, barW, Y, ticks }
+  }, [days, w, height])
 
   if (!g) return <div ref={wrap} className="muted small" style={{ padding: '18px 0' }}>No sleep stage data in this range.</div>
 

@@ -1,8 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
-import { supabase } from './supabase'
+import { fetchAllRows, supabase } from './supabase'
 import { buildMatcher, type Matcher } from './match'
+import { fmtDate, fmtNum, today } from './dates'
 import type { Alias, Biomarker, Conversion, Facility, Household, Person, Practitioner } from './types'
+
+export { fmtDate, fmtNum, today }
 
 interface AppState {
   session: Session
@@ -20,6 +23,7 @@ interface AppState {
   facilities: Facility[]
   reload: () => Promise<void>
   loading: boolean
+  error: string | null
 }
 
 const Ctx = createContext<AppState | null>(null)
@@ -29,12 +33,17 @@ export const useApp = () => {
   return v
 }
 
+function readStoredPerson(): string | null {
+  try { return localStorage.getItem('hd.person') } catch { return null }
+}
+
 export function AppProvider({ session, children }: { session: Session; children: ReactNode }) {
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [household, setHousehold] = useState<Household | null>(null)
   const [isAdmin, setIsAdmin] = useState(false)
   const [people, setPeople] = useState<Person[]>([])
-  const [personId, setPersonIdRaw] = useState<string | null>(localStorage.getItem('hd.person'))
+  const [personId, setPersonIdRaw] = useState<string | null>(readStoredPerson)
   const [biomarkers, setBiomarkers] = useState<Biomarker[]>([])
   const [aliases, setAliases] = useState<Alias[]>([])
   const [conversions, setConversions] = useState<Conversion[]>([])
@@ -42,58 +51,56 @@ export function AppProvider({ session, children }: { session: Session; children:
   const [facilities, setFacilities] = useState<Facility[]>([])
 
   const reload = useCallback(async () => {
-    const [hm, pe, bm, al, cv, pr, fa] = await Promise.all([
-      supabase.from('household_members').select('role, households(id, name)').eq('user_id', session.user.id),
-      supabase.from('people').select('*').order('created_at'),
-      supabase.from('biomarkers').select('*').order('sort_order'),
-      supabase.from('biomarker_aliases').select('*'),
-      supabase.from('unit_conversions').select('*'),
-      supabase.from('practitioners').select('*').order('name'),
-      supabase.from('facilities').select('*').order('name'),
-    ])
-    const first = (hm.data ?? [])[0] as unknown as { role: string; households: Household } | undefined
-    setHousehold(first?.households ?? null)
-    setIsAdmin(first?.role === 'admin')
-    setPeople((pe.data ?? []) as Person[])
-    setBiomarkers((bm.data ?? []) as Biomarker[])
-    setAliases((al.data ?? []) as Alias[])
-    setConversions((cv.data ?? []) as Conversion[])
-    setPractitioners((pr.data ?? []) as Practitioner[])
-    setFacilities((fa.data ?? []) as Facility[])
-    setLoading(false)
+    try {
+      const [hm, pe, bm, al, cv, pr, fa] = await Promise.all([
+        supabase.from('household_members').select('role, households(id, name)').eq('user_id', session.user.id).order('created_at'),
+        supabase.from('people').select('*').order('created_at'),
+        fetchAllRows<Biomarker>(() => supabase.from('biomarkers').select('*').order('sort_order').order('id')),
+        fetchAllRows<Alias>(() => supabase.from('biomarker_aliases').select('*').order('id')),
+        fetchAllRows<Conversion>(() => supabase.from('unit_conversions').select('*').order('id')),
+        supabase.from('practitioners').select('*').order('name'),
+        supabase.from('facilities').select('*').order('name'),
+      ])
+      const err = hm.error ?? pe.error ?? pr.error ?? fa.error
+      if (err) throw err
+      const memberships = (hm.data ?? []) as unknown as { role: string; households: Household }[]
+      // Prefer a household where the user is an admin, falling back to oldest membership.
+      const first = memberships.find((m) => m.role === 'admin') ?? memberships[0]
+      setHousehold(first?.households ?? null)
+      setIsAdmin(first?.role === 'admin')
+      setPeople((pe.data ?? []) as Person[])
+      setBiomarkers(bm)
+      setAliases(al)
+      setConversions(cv)
+      setPractitioners((pr.data ?? []) as Practitioner[])
+      setFacilities((fa.data ?? []) as Facility[])
+      setError(null)
+    } catch (e) {
+      setError((e as { message?: string }).message ?? 'Could not load your health record.')
+    } finally {
+      setLoading(false)
+    }
   }, [session.user.id])
 
-  useEffect(() => { void reload() }, [reload])
+  useEffect(() => {
+    let active = true
+    const run = async () => { if (active) await reload() }
+    void run()
+    return () => { active = false }
+  }, [reload])
 
-  const setPersonId = (id: string) => {
-    localStorage.setItem('hd.person', id)
+  const setPersonId = useCallback((id: string) => {
+    try { localStorage.setItem('hd.person', id) } catch { /* ignore */ }
     setPersonIdRaw(id)
-  }
-  const person = people.find((p) => p.id === personId) ?? people[0] ?? null
+  }, [])
+  const person = useMemo(() => people.find((p) => p.id === personId) ?? people[0] ?? null, [people, personId])
   const matcher = useMemo(() => buildMatcher(biomarkers, aliases), [biomarkers, aliases])
   const biomarkerById = useMemo(() => new Map(biomarkers.map((b) => [b.id, b])), [biomarkers])
 
-  return (
-    <Ctx.Provider value={{
-      session, household, isAdmin, people, person, setPersonId, biomarkers, biomarkerById, aliases,
-      conversions, matcher, practitioners, facilities, reload, loading,
-    }}>
-      {children}
-    </Ctx.Provider>
-  )
-}
+  const value = useMemo<AppState>(() => ({
+    session, household, isAdmin, people, person, setPersonId, biomarkers, biomarkerById, aliases,
+    conversions, matcher, practitioners, facilities, reload, loading, error,
+  }), [session, household, isAdmin, people, person, setPersonId, biomarkers, biomarkerById, aliases, conversions, matcher, practitioners, facilities, reload, loading, error])
 
-export const fmtDate = (iso: string | null | undefined) => {
-  if (!iso) return ''
-  const [y, m, d] = iso.slice(0, 10).split('-').map(Number)
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-}
-export const fmtNum = (n: number | null | undefined) => {
-  if (n == null) return '–'
-  const a = Math.abs(n)
-  return a >= 100 ? n.toFixed(0) : a >= 10 ? (+n.toFixed(1)).toString() : a >= 1 ? (+n.toFixed(2)).toString() : (+n.toFixed(3)).toString()
-}
-export const today = () => {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

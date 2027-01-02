@@ -21,7 +21,8 @@ import {
   TestTube2,
   Upload,
 } from 'lucide-react'
-import { fetchMeasurements, fetchVariants, supabase } from '../lib/supabase'
+import { supabase } from '../lib/supabase'
+import { getInterventions, getMeasurements, getTargets, getVariants, invalidatePerson } from '../lib/cache'
 import { fmtNum, today, useApp } from '../lib/app'
 import {
   classifySignificance,
@@ -45,7 +46,7 @@ import { latestRows, needsAttention, type Row } from '../lib/series'
 import type { Biomarker, Intervention, Measurement, Target, Variant } from '../lib/types'
 import { Modal } from '../components/Modal'
 import { CardSkeleton } from '../components/Skeleton'
-import { statusColor } from '../components/StatusBadge'
+import { statusColor } from '../lib/charts'
 
 type GroupMode = 'impact' | 'domain' | 'source' | 'significance' | 'alpha'
 type TierFilter = 'all' | SignificanceTier
@@ -89,22 +90,36 @@ export function GeneticsPage() {
   const [sourceFilter, setSourceFilter] = useState('')
   const [allConditions, setAllConditions] = useState(false)
   const [allChecks, setAllChecks] = useState(false)
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set())
+  const [err, setErr] = useState('')
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     if (!person) return
-    const [v, m, tRes, iRes] = await Promise.all([
-      fetchVariants(person.id),
-      fetchMeasurements(person.id),
-      supabase.from('targets').select('*').eq('person_id', person.id),
-      supabase.from('interventions').select('*').eq('person_id', person.id),
-    ])
-    setRows(v)
-    setMeas(m)
-    setTargets((tRes.data ?? []) as Target[])
-    setInterventions((iRes.data ?? []) as Intervention[])
-    setLoaded(true)
+    try {
+      if (force) invalidatePerson(person.id, 'variants')
+      const [v, m, tRes, iRes] = await Promise.all([
+        getVariants(person.id),
+        getMeasurements(person.id),
+        getTargets(person.id),
+        getInterventions(person.id),
+      ])
+      setRows(v)
+      setMeas(m)
+      setTargets(tRes)
+      setInterventions(iRes)
+      setErr('')
+    } catch (e) {
+      setErr((e as { message?: string }).message ?? 'Could not load genetics data.')
+    } finally {
+      setLoaded(true)
+    }
   }, [person])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let active = true
+    const run = async () => { if (active) await load(false) }
+    void run()
+    return () => { active = false }
+  }, [load])
 
   const biomarkerBySlug = useMemo(() => new Map(biomarkers.map((b) => [b.slug, b])), [biomarkers])
   const labRows = useMemo(() => latestRows(meas, targets, biomarkers, conversions), [meas, targets, biomarkers, conversions])
@@ -112,6 +127,24 @@ export function GeneticsPage() {
   const ongoing = useMemo(() => interventions.filter(isOngoing), [interventions])
   const gaps = useMemo(() => computeGeneticGaps(rows, labRows, biomarkers, ongoing, today()), [rows, labRows, biomarkers, ongoing])
 
+  const relatedById = useMemo(() => {
+    const m = new Map<string, { b: Biomarker; row: Row | undefined }[]>()
+    for (const r of rows) {
+      const list = relatedSlugsOf(r)
+        .map((slug) => ({ b: biomarkerBySlug.get(slug), row: labBySlug.get(slug) }))
+        .filter((x): x is { b: Biomarker; row: Row | undefined } => !!x.b)
+      if (list.length) m.set(r.id, list)
+    }
+    return m
+  }, [rows, biomarkerBySlug, labBySlug])
+  const stackById = useMemo(() => {
+    const m = new Map<string, ReturnType<typeof matchInterventionsForVariant>>()
+    for (const r of rows) {
+      const list = matchInterventionsForVariant(r, ongoing)
+      if (list.length) m.set(r.id, list)
+    }
+    return m
+  }, [rows, ongoing])
   const comparison = useMemo(() => compareFindings(rows), [rows])
   const conflictIds = useMemo(() => new Set(comparison.conflicts.flatMap((c) => c.ids)), [comparison])
 
@@ -213,6 +246,8 @@ export function GeneticsPage() {
           <button type="button" className="primary" onClick={() => setEdit({ variant: null })}><Plus size={15} /> Add a finding</button>
         </div>
       </div>
+
+      {err && <div className="err" style={{ marginBottom: 14 }}>Could not load genetics: {err}</div>}
 
       {!loaded ? (
         <CardSkeleton rows={5} />
@@ -467,21 +502,25 @@ export function GeneticsPage() {
                 </div>
 
                 <div className="variant-list">
-                  {g.items.map((r) => (
+                  {(expandedGroups.has(g.key) ? g.items : g.items.slice(0, 40)).map((r) => (
                     <VariantCard
                       key={r.id}
                       v={r}
                       conflict={conflictIds.has(r.id)}
                       highImpact={groupBy !== 'impact' && impact.get(r.id)?.level === 'high'}
-                      related={relatedSlugsOf(r).map((slug) => ({
-                        b: biomarkerBySlug.get(slug),
-                        row: labBySlug.get(slug),
-                      })).filter((x): x is { b: Biomarker; row: Row | undefined } => !!x.b)}
-                      matchedStack={matchInterventionsForVariant(r, ongoing)}
+                      related={relatedById.get(r.id) ?? []}
+                      matchedStack={stackById.get(r.id) ?? []}
                       onEdit={() => setEdit({ variant: r })}
                     />
                   ))}
                 </div>
+                {g.items.length > 40 && !expandedGroups.has(g.key) && (
+                  <div style={{ textAlign: 'center', paddingTop: 12 }}>
+                    <button type="button" onClick={() => setExpandedGroups((cur) => new Set(cur).add(g.key))}>
+                      Show all {g.items.length} variants
+                    </button>
+                  </div>
+                )}
               </section>
             ))
           )}
@@ -494,7 +533,7 @@ export function GeneticsPage() {
           preset={edit.preset}
           personId={person.id}
           onClose={() => setEdit(null)}
-          onSaved={load}
+          onSaved={() => void load(true)}
         />
       )}
     </div>
@@ -640,7 +679,12 @@ function VariantForm({ v, preset, personId, onClose, onSaved }: {
     if (error) return setErr(error.message)
     onSaved(); onClose()
   }
-  const remove = async () => { if (v && confirm('Delete this finding?')) { await supabase.from('genetic_variants').delete().eq('id', v.id); onSaved(); onClose() } }
+  const remove = async () => {
+    if (!v || !confirm('Delete this finding?')) return
+    const { error } = await supabase.from('genetic_variants').delete().eq('id', v.id)
+    if (error) return setErr(error.message)
+    onSaved(); onClose()
+  }
 
   return (
     <Modal title={v ? `Edit ${v.gene || 'finding'}` : preset ? `Add ${preset.gene} finding` : 'Add a genetic finding'} onClose={onClose}>

@@ -1,6 +1,7 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { labKey } from '../lib/match'
+import { useId, useMemo, useState } from 'react'
+import { labChanges, niceTicks, outOfRange, t, timeTicks, useChartWidth } from '../lib/charts'
 import { fmtDate, fmtNum } from '../lib/app'
+import { rangeText } from '../lib/series'
 
 export interface SeriesPoint {
   id: string
@@ -16,47 +17,11 @@ export interface SeriesPoint {
 export interface TargetStep { from: string; low: number | null; high: number | null }
 export interface ChartMarker { date: string; label: string }
 
-export const t = (iso: string) => {
-  const [y, m, d] = iso.slice(0, 10).split('-').map(Number)
-  return Date.UTC(y, m - 1, d)
-}
-export function niceTicks(min: number, max: number, n = 5) {
-  const span = max - min || Math.abs(max) || 1
-  const step0 = span / n
-  const mag = 10 ** Math.floor(Math.log10(step0))
-  const step = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((s) => s >= step0) ?? step0
-  const lo = Math.floor(min / step) * step
-  const hi = Math.ceil(max / step) * step
-  const out: number[] = []
-  for (let v = lo; v <= hi + step / 2; v += step) out.push(+v.toPrecision(10))
-  return out
-}
-/** Year labels for long spans, month labels for short ones. */
-export function timeTicks(x0: number, x1: number, most = 8) {
-  const out: { ms: number; label: string }[] = []
-  const years = (x1 - x0) / (365.25 * 86400000)
-  const d = new Date(x0)
-  if (years > 2.5) {
-    const stepY = Math.ceil(years / most)
-    for (let y = d.getUTCFullYear() + 1; Date.UTC(y, 0, 1) < x1; y += stepY) out.push({ ms: Date.UTC(y, 0, 1), label: String(y) })
-    return out
-  }
-  const stepM = years > 1.2 ? 3 : years > 0.5 ? 2 : 1
-  const y = d.getUTCFullYear()
-  for (let mo = Math.ceil((d.getUTCMonth() + 1) / stepM) * stepM; ; mo += stepM) {
-    const ms = Date.UTC(y, mo, 1)
-    if (ms >= x1) return out
-    out.push({ ms, label: new Date(ms).toLocaleDateString(undefined, { month: 'short', year: '2-digit', timeZone: 'UTC' }) })
-  }
-}
-/** Positions in a dated list of results where the lab is not the one before. An unnamed lab counts as unknown, not as a change. */
-export const labChanges = (labs: (string | null)[]) => new Set(labs.flatMap((lab, i) => (i && lab && labs[i - 1] && labKey(lab) !== labKey(labs[i - 1]) ? [i] : [])))
+const M = { l: 50, r: 22, t: 28, b: 30 }
+
 export const LabChangeKey = () => (
   <svg width="22" height="6" aria-hidden="true" style={{ verticalAlign: 'middle' }}><line x1="2" x2="20" y1="3" y2="3" stroke="var(--s1)" strokeWidth="2.25" strokeLinecap="round" strokeDasharray="2 6" /></svg>
 )
-export function outOfRange(p: { value: number; refLow: number | null; refHigh: number | null }) {
-  return (p.refLow != null && p.value < p.refLow) || (p.refHigh != null && p.value > p.refHigh)
-}
 
 export function SeriesChart({
   points, targets = [], markers = [], unit, height = 310, selectedId, onSelect,
@@ -65,18 +30,10 @@ export function SeriesChart({
   height?: number; selectedId?: string | null; onSelect?: (id: string) => void
 }) {
   const gradId = useId()
-  const wrap = useRef<HTMLDivElement>(null)
-  const [w, setW] = useState(800)
+  const [wrap, w] = useChartWidth(800, 320)
   const [hover, setHover] = useState<number | null>(null)
   const [hoverMarker, setHoverMarker] = useState<ChartMarker | null>(null)
-  useLayoutEffect(() => {
-    if (!wrap.current) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(320, e.contentRect.width)))
-    ro.observe(wrap.current)
-    return () => ro.disconnect()
-  }, [])
 
-  const m = { l: 50, r: 22, t: 28, b: 30 }
   const g = useMemo(() => {
     const pts = [...points].sort((a, b) => a.date.localeCompare(b.date))
     if (!pts.length) return null
@@ -95,8 +52,8 @@ export function SeriesChart({
     const padLo = lo - (hi - lo) * 0.07
     const ticks = niceTicks(dataMin >= 0 ? Math.max(0, padLo) : padLo, hi + (hi - lo) * 0.07)
     const y0 = ticks[0], y1 = ticks[ticks.length - 1]
-    const X = (ms: number) => m.l + ((ms - x0) / (x1 - x0)) * (w - m.l - m.r)
-    const Y = (v: number) => m.t + (1 - (v - y0) / (y1 - y0 || 1)) * (height - m.t - m.b)
+    const X = (ms: number) => M.l + ((ms - x0) / (x1 - x0)) * (w - M.l - M.r)
+    const Y = (v: number) => M.t + (1 - (v - y0) / (y1 - y0 || 1)) * (height - M.t - M.b)
     const clampY = (v: number | null, fallback: number) => Y(Math.min(y1, Math.max(y0, v ?? fallback)))
     const xt = timeTicks(x0, x1).map((k) => ({ x: X(k.ms), label: k.label }))
     const bands = pts.map((p, i) => {
@@ -114,7 +71,9 @@ export function SeriesChart({
       return { x: X(left), w: X(right) - X(left), y: top, h: Math.max(0, bot - top), s }
     })
     return { pts, xs, X, Y, ticks, xt, bands, tsteps, x0, x1 }
-  }, [points, targets, w, height]) // eslint-disable-line
+  }, [points, targets, w, height])
+
+  const m = M
 
   if (!g) return <div ref={wrap} className="muted small">No numeric results yet.</div>
   const { pts, xs, X, Y, ticks, xt, bands, tsteps } = g
@@ -245,7 +204,7 @@ export function SeriesChart({
           </div>
           {(hp.refLow != null || hp.refHigh != null) && (
             <div className="muted xs" style={{ marginTop: 2 }}>
-              {hp.printed ? 'Stricter lab range' : 'Lab range'}: {hp.refLow != null && hp.refHigh != null ? `${fmtNum(hp.refLow)}–${fmtNum(hp.refHigh)}` : hp.refHigh != null ? `under ${fmtNum(hp.refHigh)}` : `over ${fmtNum(hp.refLow)}`}
+              {hp.printed ? 'Stricter lab range' : 'Lab range'}: {rangeText(hp.refLow, hp.refHigh, fmtNum)}
               {outOfRange(hp) ? <span style={{ color: 'var(--critical-ink)', fontWeight: 600 }}> · out of range</span> : ''}
             </div>
           )}
@@ -269,8 +228,7 @@ export function SeriesChart({
         {lastTarget && (
           <span>
             <i className="sw" style={{ background: 'var(--target-band)', borderTop: '1.5px dashed var(--good)' }} />
-            Your range: {lastTarget.s.low != null && lastTarget.s.high != null ? `${fmtNum(lastTarget.s.low)}–${fmtNum(lastTarget.s.high)}`
-              : lastTarget.s.high != null ? `under ${fmtNum(lastTarget.s.high)}` : `over ${fmtNum(lastTarget.s.low)}`}
+            Your range: {rangeText(lastTarget.s.low, lastTarget.s.high, fmtNum)}
           </span>
         )}
         <span><i className="sw" style={{ background: 'var(--s4)', width: 8, height: 8, transform: 'rotate(45deg)' }} /> Has a note</span>

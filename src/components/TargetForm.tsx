@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { invalidatePerson } from '../lib/cache'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
 import type { Target } from '../lib/types'
 import { rangeText } from '../lib/series'
@@ -31,11 +32,14 @@ export function TargetForm({ biomarkerId, name, unit, current, history, onClose,
       : supabase.from('targets').insert(row)).select('id')
     if (error) return setErr(error.message)
     if (!data?.length) return setErr('You can view this person but not change their ranges.')
+    invalidatePerson(person.id, 'targets')
     onSaved(); onClose()
   }
   const remove = async (t: Target) => {
+    if (!person) return
     const { error } = await supabase.from('targets').delete().eq('id', t.id)
     if (error) return setErr(error.message)
+    invalidatePerson(person.id, 'targets')
     onSaved()
   }
   return (

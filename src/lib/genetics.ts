@@ -1,3 +1,4 @@
+import { yearsBefore } from './dates'
 import { familyOf, needsAttention, type Row } from './series'
 import type { Biomarker, Intervention, Variant } from './types'
 
@@ -79,6 +80,10 @@ const GENE_BIOMARKERS: Record<string, string[]> = {
   ABCG2: ['uric_acid'],
   PNPLA3: ['alt', 'ast'],
 }
+
+const GENE_BIOMARKER_SET = new Set(Object.values(GENE_BIOMARKERS).flat())
+/** True if any tracked gene links to this canonical biomarker family slug. */
+export const hasGeneForBiomarker = (slug: string) => GENE_BIOMARKER_SET.has(slug)
 
 interface InterventionRule {
   pattern: RegExp
@@ -297,7 +302,7 @@ export interface GeneticGap {
   cta?: string
 }
 
-const oneYearBefore = (iso: string) => `${Number(iso.slice(0, 4)) - 1}${iso.slice(4, 10)}`
+const oneYearBefore = (iso: string) => yearsBefore(iso, 1)
 
 /** Compute concrete, non-prescriptive action prompts linking DNA findings to live labs & stack. */
 export function computeGeneticGaps(

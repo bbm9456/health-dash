@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { invalidatePerson } from '../lib/cache'
+import { useReview } from '../lib/reviewContext'
 import { today, useApp } from '../lib/app'
 import { CATALOG_KINDS, EVENT_LABELS, KIND_LABELS, type EventType, type HealthEvent, type Intervention, type InterventionKind } from '../lib/types'
 import { correctPeriod, isMed } from '../lib/interventions'
@@ -8,7 +10,7 @@ import { DailyCount, IngredientList } from './Formula'
 import { Modal } from './Modal'
 
 /** Pick an existing doctor/facility or type a new name; new names are created on save. */
-export function NamedPicker({ label, options, value, onChange }: {
+function NamedPicker({ label, options, value, onChange }: {
   label: string; options: { id: string; name: string }[]
   value: { id: string | null; newName: string }; onChange: (v: { id: string | null; newName: string }) => void
 }) {
@@ -27,7 +29,7 @@ export function NamedPicker({ label, options, value, onChange }: {
   )
 }
 
-export async function resolveNamed(table: 'practitioners' | 'facilities', householdId: string, v: { id: string | null; newName: string }) {
+async function resolveNamed(table: 'practitioners' | 'facilities', householdId: string, v: { id: string | null; newName: string }) {
   if (v.id !== '__new') return v.id
   const name = v.newName.trim()
   if (!name) return null
@@ -40,6 +42,7 @@ export function EventForm({ event, defaultType = 'visit', onClose, onSaved }: {
   event?: HealthEvent | null; defaultType?: EventType; onClose: () => void; onSaved: () => void
 }) {
   const { person, household, practitioners, facilities, reload } = useApp()
+  const { refresh: refreshReview } = useReview()
   const [type, setType] = useState<EventType>(event?.event_type ?? defaultType)
   const [date, setDate] = useState(event?.occurred_on ?? today())
   const [title, setTitle] = useState(event?.title ?? '')
@@ -59,8 +62,11 @@ export function EventForm({ event, defaultType = 'visit', onClose, onSaved }: {
     if (!person || !household) return
     setBusy(true); setErr('')
     try {
-      const practitioner_id = await resolveNamed('practitioners', household.id, prac)
-      const facility_id = await resolveNamed('facilities', household.id, fac)
+      const addedNamed = (prac.id === '__new' && !!prac.newName.trim()) || (fac.id === '__new' && !!fac.newName.trim())
+      const [practitioner_id, facility_id] = await Promise.all([
+        resolveNamed('practitioners', household.id, prac),
+        resolveNamed('facilities', household.id, fac),
+      ])
       const auto = imaging ? [modality, bodyPart].filter(Boolean).join(' ') : ''
       const row = {
         person_id: person.id, event_type: type, occurred_on: date,
@@ -71,13 +77,18 @@ export function EventForm({ event, defaultType = 'visit', onClose, onSaved }: {
       const q = event ? supabase.from('events').update(row).eq('id', event.id) : supabase.from('events').insert(row)
       const { error } = await q
       if (error) throw error
-      await reload(); onSaved(); onClose()
+      invalidatePerson(person.id, 'events')
+      if (addedNamed) await reload()
+      void refreshReview()
+      onSaved(); onClose()
     } catch (e) { setErr((e as Error).message) } finally { setBusy(false) }
   }
   const remove = async () => {
-    if (!event || !confirm('Delete this event and any results attached to it?')) return
+    if (!event || !person || !confirm('Delete this event and any results attached to it?')) return
     const { error } = await supabase.from('events').delete().eq('id', event.id)
     if (error) return setErr(error.message)
+    invalidatePerson(person.id, 'events', 'measurements')
+    void refreshReview()
     onSaved(); onClose()
   }
 
@@ -119,6 +130,7 @@ export function InterventionForm({ item, defaultKind = 'exercise', onClose, onSa
   item?: Intervention | null; defaultKind?: InterventionKind; onClose: () => void; onSaved: () => void
 }) {
   const { person, household, practitioners, reload } = useApp()
+  const { refresh: refreshReview } = useReview()
   const [kind, setKind] = useState<InterventionKind>(item?.kind ?? defaultKind)
   const [name, setName] = useState(item?.name ?? '')
   const [dose, setDose] = useState(item?.dose ?? '')
@@ -147,6 +159,7 @@ export function InterventionForm({ item, defaultKind = 'exercise', onClose, onSa
     const end = stopUnknown ? null : stopped || null
     if (end && end < started) return setErr('The stop date is before the start date.')
     try {
+      const addedNamed = prac.id === '__new' && !!prac.newName.trim()
       const practitioner_id = await resolveNamed('practitioners', household.id, prac)
       const row = {
         person_id: person.id, kind, name: name.trim(), dose: dose || null, frequency: frequency || null,
@@ -157,17 +170,25 @@ export function InterventionForm({ item, defaultKind = 'exercise', onClose, onSa
       if (item?.catalog_id) {
         const problem = await correctPeriod(item, row)
         if (problem) return setErr(problem)
-        await reload(); onSaved(); return onClose()
+        invalidatePerson(person.id, 'interventions')
+        if (addedNamed) await reload()
+        void refreshReview()
+        onSaved(); return onClose()
       }
       const { error } = item ? await supabase.from('interventions').update(row).eq('id', item.id) : await supabase.from('interventions').insert(row)
       if (error) throw error
-      await reload(); onSaved(); onClose()
+      invalidatePerson(person.id, 'interventions')
+      if (addedNamed) await reload()
+      void refreshReview()
+      onSaved(); onClose()
     } catch (e) { setErr((e as Error).message) }
   }
   const remove = async () => {
-    if (!item || !confirm('Delete this entry?')) return
+    if (!item || !person || !confirm('Delete this entry?')) return
     const { error } = await supabase.from('interventions').delete().eq('id', item.id)
     if (error) return setErr(error.message)
+    invalidatePerson(person.id, 'interventions')
+    void refreshReview()
     onSaved(); onClose()
   }
   return (

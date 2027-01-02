@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Pill, Plus, Repeat } from 'lucide-react'
-import { fetchMeasurements, supabase } from '../lib/supabase'
+import { getEvents, getInterventions, getMeasurements, invalidatePerson } from '../lib/cache'
 import { fmtDate, fmtNum, today, useApp } from '../lib/app'
+import { shiftIsoDays, yearsBefore } from '../lib/dates'
 import { EVENT_LABELS, KIND_LABELS, type HealthEvent, type Intervention, type Measurement } from '../lib/types'
 import { toSeries } from '../lib/series'
-import { outOfRange } from '../components/SeriesChart'
+import { LANES, laneFor, outOfRange } from '../lib/charts'
 import { CardSkeleton } from '../components/Skeleton'
-import { LANES, TimelineChart, laneFor, type WearableLaneData } from '../components/TimelineChart'
+import { TimelineChart, type WearableLaneData } from '../components/TimelineChart'
 import { EventForm, InterventionForm } from '../components/Forms'
 import { NeedsInputBadge } from '../components/NeedsInputBadge'
 import { StartForm } from '../components/SupplementForms'
@@ -34,7 +35,8 @@ const WEARABLE_LANES = [
 ] as const
 
 const RANGES = [{ k: '1y', label: '1 year', y: 1 }, { k: '3y', label: '3 years', y: 3 }, { k: '5y', label: '5 years', y: 5 }, { k: 'all', label: 'All', y: 0 }]
-const shift = (iso: string, years: number) => { const d = new Date(iso); d.setFullYear(d.getFullYear() - years); return d.toISOString().slice(0, 10) }
+const LOG_PAGE = 40
+const shift = yearsBefore
 
 type FeedItem = { date: string; key: string } & (
   | { kind: 'event'; e: HealthEvent }
@@ -69,43 +71,70 @@ export function TimelinePage() {
   const [selected, setSelected] = useState<{ key: string; date: string } | null>(null)
   const [openDays, setOpenDays] = useState<Set<string>>(new Set())
   const [addMed, setAddMed] = useState(false)
+  const [feedLimit, setFeedLimit] = useState(LOG_PAGE)
   const [loaded, setLoaded] = useState(false)
+  const [err, setErr] = useState('')
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     if (!person) return
-    const [e, i, m, wo, wd, wr] = await Promise.all([
-      supabase.from('events').select('*').eq('person_id', person.id).order('occurred_on', { ascending: false }),
-      supabase.from('interventions').select('*').eq('person_id', person.id).order('started_on', { ascending: false }),
-      fetchMeasurements(person.id),
-      fetchWorkouts(person.id).catch(() => [] as LoggedWorkout[]),
-      fetchWearableDaily(person.id, { slugs: WEARABLE_LANES.map((w) => w.slug) }).catch(() => [] as WearableDaily[]),
-      fetchWearableRecords(person.id, { dataTypes: ['rest_mode_period', 'enhanced_tag', 'tag'], limit: 400 }).catch(() => [] as WearableRecord[]),
-    ])
-    setEvents((e.data ?? []) as HealthEvent[]); setInterventions((i.data ?? []) as Intervention[]); setMeas(m); setWorkouts(wo)
-    setWearDaily(wd); setWearRecords(wr)
-    setLoaded(true)
+    try {
+      if (force) invalidatePerson(person.id, 'events', 'interventions', 'measurements')
+      const [e, i, m, wo, wd, wr] = await Promise.all([
+        getEvents(person.id),
+        getInterventions(person.id),
+        getMeasurements(person.id),
+        fetchWorkouts(person.id).catch(() => [] as LoggedWorkout[]),
+        fetchWearableDaily(person.id, { slugs: WEARABLE_LANES.map((w) => w.slug) }).catch(() => [] as WearableDaily[]),
+        fetchWearableRecords(person.id, { dataTypes: ['rest_mode_period', 'enhanced_tag', 'tag'], limit: 400 }).catch(() => [] as WearableRecord[]),
+      ])
+      setEvents(e); setInterventions(i); setMeas(m); setWorkouts(wo)
+      setWearDaily(wd); setWearRecords(wr)
+      setErr('')
+    } catch (ex) {
+      setErr((ex as { message?: string }).message ?? 'Could not load timeline.')
+    } finally {
+      setLoaded(true)
+    }
   }, [person])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let active = true
+    const run = async () => { if (active) await load(false) }
+    void run()
+    return () => { active = false }
+  }, [load])
 
-  const onSaved = () => { void load(); void refresh() }
+  const onSaved = () => { void load(true); void refresh() }
 
   const to = today()
   const earliest = useMemo(() => [...events.map((e) => e.occurred_on), ...interventions.map((i) => i.started_on), ...workouts.map((w) => w.day)].sort()[0], [events, interventions, workouts])
   const sel = RANGES.find((r) => r.k === range)!
   const from = sel.y ? shift(to, sel.y) : earliest && earliest < shift(to, 1) ? earliest : shift(to, 1)
-  const toPadded = (() => { const d = new Date(to); d.setDate(d.getDate() + Math.max(14, Math.round((+new Date(to) - +new Date(from)) / 86400000 * 0.03))); return d.toISOString().slice(0, 10) })()
+  const padDays = Math.max(14, Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 * 0.03))
+  const toPadded = shiftIsoDays(to, padDays)
 
-  const pName = (id: string | null) => practitioners.find((p) => p.id === id)?.name
-  const fName = (id: string | null) => facilities.find((f) => f.id === id)?.name
+  const pracById = useMemo(() => new Map(practitioners.map((p) => [p.id, p.name])), [practitioners])
+  const facById = useMemo(() => new Map(facilities.map((f) => [f.id, f.name])), [facilities])
+  const pName = (id: string | null) => (id ? pracById.get(id) : undefined)
+  const fName = (id: string | null) => (id ? facById.get(id) : undefined)
   /** Results outside the range they are judged by, the same one the biomarker pages use. */
   const outside = useMemo(() => {
     const by = new Map<string, Measurement[]>()
-    for (const x of meas) if (x.biomarker_id) by.set(x.biomarker_id, [...(by.get(x.biomarker_id) ?? []), x])
+    for (const x of meas) {
+      if (!x.biomarker_id) continue
+      const arr = by.get(x.biomarker_id)
+      if (arr) arr.push(x)
+      else by.set(x.biomarker_id, [x])
+    }
     return new Set([...by].flatMap(([id, ms]) => toSeries(ms, biomarkerById.get(id), conversions).filter(outOfRange).map((p) => p.m.id)))
   }, [meas, biomarkerById, conversions])
   const measByEvent = useMemo(() => {
     const m = new Map<string, Measurement[]>()
-    for (const x of meas) { if (!x.event_id) continue; m.set(x.event_id, [...(m.get(x.event_id) ?? []), x]) }
+    for (const x of meas) {
+      if (!x.event_id) continue
+      const arr = m.get(x.event_id)
+      if (arr) arr.push(x)
+      else m.set(x.event_id, [x])
+    }
     return m
   }, [meas])
 
@@ -126,7 +155,9 @@ export function TimelinePage() {
       if (pracId && i.practitioner_id !== pracId) continue
       if (schedule) {
         const key = `${schedule.key}-${c.date}`
-        days.set(key, { schedule, date: c.date, changes: [...(days.get(key)?.changes ?? []), c] })
+        const hit = days.get(key)
+        if (hit) hit.changes.push(c)
+        else days.set(key, { schedule, date: c.date, changes: [c] })
       }
       else items.push({ kind: 'change', c, date: c.date, key: c.key })
     }
@@ -197,7 +228,9 @@ export function TimelinePage() {
         </div>
       </div>
 
-      {!loaded ? (
+      {err ? (
+        <div className="err">Could not load timeline: {err}</div>
+      ) : !loaded ? (
         <CardSkeleton rows={6} />
       ) : empty ? (
         <div className="card" style={{ padding: '28px 24px', textAlign: 'center' }}>
@@ -275,7 +308,7 @@ export function TimelinePage() {
               </select>
             </div>
             {feed.length === 0 && <p className="muted">Nothing matches in this period.</p>}
-            {feed.map((x) => x.kind === 'workouts' ? (
+            {feed.slice(0, feedLimit).map((x) => x.kind === 'workouts' ? (
               <div className="feed-item" key={x.key}>
                 <div className="muted small num">{fmtDate(x.date)}</div>
                 <div>
@@ -346,6 +379,13 @@ export function TimelinePage() {
                 </div>
               </div>
             ))}
+            {feed.length > feedLimit && (
+              <div style={{ textAlign: 'center', paddingTop: 12 }}>
+                <button type="button" onClick={() => setFeedLimit((n) => n + LOG_PAGE)}>
+                  Show more ({feed.length - feedLimit} remaining)
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}

@@ -1,4 +1,4 @@
-import { supabase } from './supabase'
+import { fetchAllRows, supabase } from './supabase'
 
 export interface OuraConnection {
   id: string
@@ -47,8 +47,6 @@ export interface WebhookStatus {
   queue: { pending: number; failed: number; done: number }
 }
 
-const PAGE = 1000
-
 export async function fetchOuraConnection(personId: string): Promise<OuraConnection | null> {
   const { data, error } = await supabase
     .from('oura_connections')
@@ -60,26 +58,21 @@ export async function fetchOuraConnection(personId: string): Promise<OuraConnect
 }
 
 /** Fetches wearable_daily rows for a person, oldest first, paginating past PostgREST's 1000-row cap. */
-export async function fetchWearableDaily(
+export function fetchWearableDaily(
   personId: string,
   opts?: { slugs?: string[]; sinceDay?: string },
 ): Promise<WearableDaily[]> {
-  const out: WearableDaily[] = []
-  for (;;) {
+  return fetchAllRows<WearableDaily>(() => {
     let q = supabase
       .from('wearable_daily')
       .select('*')
       .eq('person_id', personId)
       .order('day', { ascending: true })
       .order('id', { ascending: true })
-      .range(out.length, out.length + PAGE - 1)
     if (opts?.slugs?.length) q = q.in('metric_slug', opts.slugs)
     if (opts?.sinceDay) q = q.gte('day', opts.sinceDay)
-    const { data, error } = await q
-    if (error) throw error
-    out.push(...((data ?? []) as WearableDaily[]))
-    if (!data || data.length < PAGE) return out
-  }
+    return q
+  })
 }
 
 export async function fetchWearableRecords(

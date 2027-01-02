@@ -12,7 +12,7 @@ function readStored(): ThemeMode {
   return 'system'
 }
 
-export function applyTheme(mode: ThemeMode) {
+function applyTheme(mode: ThemeMode) {
   const el = document.documentElement
   if (mode === 'light' || mode === 'dark') el.dataset.theme = mode
   else delete el.dataset.theme

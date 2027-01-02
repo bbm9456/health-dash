@@ -108,7 +108,7 @@ const VITAMINS: [RegExp, string][] = [
   [/^vitamin c\b/, 'Vitamin C'], [/^vitamin d\b/, 'Vitamin D'], [/^vitamin e\b/, 'Vitamin E'], [/^vitamin k\b/, 'Vitamin K'],
 ]
 const MINERAL = /^(boron|calcium|chloride|chromium|copper|iodine|iron|magnesium|manganese|molybdenum|phosphorus|potassium|selenium|sodium|vanadium|zinc)\b/i
-export function nutrientName(i: Pick<Ingredient, 'name' | 'group'>) {
+function nutrientName(i: Pick<Ingredient, 'name' | 'group'>) {
   const group = (i.group || i.name).trim().replace(/ \(unspecified\)$/i, '')
   return VITAMINS.find(([re]) => re.test(group.toLowerCase()))?.[1] ?? group.charAt(0).toUpperCase() + group.slice(1)
 }
@@ -137,7 +137,7 @@ interface Amount { nutrient: string; category: string; amount: number; unit: str
  * One amount per nutrient and unit in a serving. A row listed under another is part of it, so it only counts when the row
  * above doesn't already cover that nutrient, and of several such rows for one nutrient only the largest (the "total" line) counts.
  */
-export function servingAmounts(f: Formula): Amount[] {
+function servingAmounts(f: Formula): Amount[] {
   const blocks: Ingredient[][] = []
   for (const i of f.ingredients) {
     if (i.depth === 0 || !blocks.length) blocks.push([i])

@@ -184,14 +184,22 @@ export function findingMatcher(query: string): (f: SearchableFinding) => boolean
 
 /** Conditions named by findings that are not good news, most serious first. `count` is what searching for the label finds. */
 export function conditionsIn(findings: SearchableFinding[], impact: Map<string, Impact>): { label: string; count: number }[] {
+  const topByCond = new Map<string, number>()
+  const countByCond = new Map<string, number>()
+  for (const f of findings) {
+    const score = impact.get(f.v.id)?.score ?? 0
+    for (const k of f.conditions) {
+      countByCond.set(k, (countByCond.get(k) ?? 0) + 1)
+      if (score > (topByCond.get(k) ?? 0)) topByCond.set(k, score)
+    }
+  }
   return CONDITIONS
+    .filter((c) => (topByCond.get(c.key) ?? 0) > 0)
     .map((c) => ({
       label: c.label,
       weight: c.weight,
-      count: findings.filter(findingMatcher(c.label)).length,
-      top: Math.max(0, ...findings.filter((f) => f.conditions.has(c.key)).map((f) => impact.get(f.v.id)?.score ?? 0)),
+      count: countByCond.get(c.key) ?? 0,
     }))
-    .filter((c) => c.top > 0)
     .sort((a, b) => b.weight - a.weight || b.count - a.count)
     .map(({ label, count }) => ({ label, count }))
 }
